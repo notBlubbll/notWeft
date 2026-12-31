@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Is a WebGPU canvas visible here? Clears it to red: red, and WebGPU canvases show in this
+     browser's captures; dark, and the canvas is either transparent or a capture can't see it. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WebGPU canvas test</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #111; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #status { position: fixed; left: 8px; top: 8px; color: #fff; font: 14px system-ui; }
+  </style>
+</head>
+<body>
+  <canvas id="c" width="640" height="360"></canvas>
+  <div id="status">starting</div>
+  <script type="module">
+    const status = document.getElementById('status');
+    const canvas = document.getElementById('c');
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter.requestDevice();
+      const context = canvas.getContext('webgpu');
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      for (const mode of ['opaque', 'premultiplied', 'auto']) {
+        context.configure({ device, format, alphaMode: mode });
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 0, b: 0, a: 1 } }] });
+        pass.end();
+        device.queue.submit([enc.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        status.textContent = 'cleared red (' + mode + ')';
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    } catch (e) {
+      status.textContent = 'failed: ' + (e && e.message || e);
+    }
+  </script>
+</body>
+</html>

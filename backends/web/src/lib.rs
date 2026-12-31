@@ -24,17 +24,25 @@ pub async fn prepare() -> Result<(), Error> {
     let got = WgpuBackend::ready(&[wgpu::Backends::BROWSER_WEBGPU], false).await;
     match got {
         // WebGPU only when it binds the game's whole table: wgpu's browser WebGPU backend can't
-        // translate the shaders' tables otherwise.
+        // translate the shaders' tables otherwise. Otherwise, textures are layers of array
+        // textures, which every browser binds.
         Ok(ready) if ready.table == weft_render::MAX_TEXTURES => {
+            weft_render::set_texture_layers(false);
+            weft_render::set_software_immediates(false);
             weft_render::set_texture_table(ready.table);
             *READY.lock().unwrap() = Some(ready);
         }
         Ok(ready) => {
-            log::warn!("the browser's WebGPU binds {} textures: WebGL2 it is", ready.table);
+            log::warn!("the browser's WebGPU binds {} textures: layers of array textures it is", ready.table);
+            weft_render::set_texture_layers(true);
+            weft_render::set_software_immediates(true);
             weft_render::set_texture_table(weft_render::MIN_TEXTURES);
+            *READY.lock().unwrap() = Some(ready);
         }
         Err(e) => {
             log::warn!("the browser's WebGPU, so WebGL2 it is: {e}");
+            weft_render::set_texture_layers(true);
+            weft_render::set_software_immediates(true);
             weft_render::set_texture_table(weft_render::MIN_TEXTURES);
         }
     }

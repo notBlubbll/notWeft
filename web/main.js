@@ -1,5 +1,14 @@
 import init, { prepare, start, mark_settings } from './pkg/weft_web_app.js';
 
+// `?gl=1` starts on WebGL2 even where the browser has WebGPU (to compare, or when its WebGPU fails).
+if (/[?&]gl=1(&|$)/.test(location.search)) {
+  try {
+    Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });
+  } catch (_) {
+    // The browser doesn't let the page hide it: WebGPU it is.
+  }
+}
+
 const overlay = document.getElementById('overlay');
 const play = document.getElementById('play');
 const status = document.getElementById('status');

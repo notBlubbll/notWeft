@@ -61,10 +61,28 @@ pub struct PipelineId(pub u32);
 /// Sampler bindings following the textures in the prelude ([`prelude`]).
 pub const SAMPLER_COUNT: usize = 5;
 
-/// Global WGSL declarations every shader can use, for the textures [`texture_table`] says.
-/// Blocks normally clamp to the face edges. Use `linear_repeat_mipped` for a surface that tiles.
+/// Global WGSL declarations every shader can use: the textures ([`texture_table`] of them, or
+/// layers of array textures where [`texture_layers`]) and the samplers. Blocks normally clamp to
+/// the face edges. Use `linear_repeat_mipped` for a surface that tiles.
 pub fn prelude() -> String {
+    if texture_layers() {
+        return layered_prelude();
+    }
     PRELUDE.replace("{table}", &texture_table().to_string())
+}
+
+/// [`LAYER_CLASSES`] array textures, the entries that say of which layer each texture is, and
+/// the samplers: no binding array, which a GPU that binds few textures may not have.
+fn layered_prelude() -> String {
+    let mut s = String::new();
+    for k in 0..LAYER_CLASSES {
+        s.push_str(&format!("@group(0) @binding({k}) var wtbl_{k}: texture_2d_array<f32>;\n"));
+    }
+    s.push_str(&format!("@group(0) @binding({LAYER_CLASSES}) var wtbl_entry: texture_2d<u32>;\n"));
+    for (i, name) in SAMPLERS.iter().enumerate() {
+        s.push_str(&format!("@group(0) @binding({}) var {name}: sampler;\n", LAYER_CLASSES + 1 + i as u32));
+    }
+    s
 }
 
 const PRELUDE: &str = r#"enable wgpu_binding_array;
@@ -152,6 +170,47 @@ pub fn set_texture_table(table: u32) {
 pub fn texture_table() -> u32 {
     TEXTURE_TABLE.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// Textures as layers of array textures instead of one binding array, for a GPU that binds few
+/// textures at once (wgpu's browser backends, see [`set_texture_layers`]): this many array
+/// textures, whose layers shaders find through an entries buffer. The first is the blank.
+pub const LAYER_CLASSES: u32 = 16;
+
+static LAYERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether shaders' textures are layers of [`LAYER_CLASSES`] array textures instead of one
+/// binding array, from now on: a backend sets this before the game's shaders are parsed, and
+/// makes its textures layers.
+pub fn set_texture_layers(layers: bool) {
+    LAYERS.store(layers, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether shaders' textures are layers of array textures (see [`set_texture_layers`]).
+pub fn texture_layers() -> bool {
+    LAYERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where shaders' immediates are bound where a GPU has no immediates of its own (see
+/// [`set_software_immediates`]): one read-only storage buffer in group 0, each draw's at its own
+/// offset. Past the textures, the entries and the samplers, whichever way textures are bound.
+pub const IMMEDIATE_BINDING: u32 = 32;
+
+static SOFTWARE_IMMEDIATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a shader's immediates are a storage buffer the backend writes for each draw, instead
+/// of the GPU's own, from now on: a backend whose device reports no immediates sets this before
+/// the game's shaders are parsed.
+pub fn set_software_immediates(on: bool) {
+    SOFTWARE_IMMEDIATES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether shaders' immediates are a storage buffer (see [`set_software_immediates`]).
+pub fn software_immediates() -> bool {
+    SOFTWARE_IMMEDIATES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The samplers, in the order every backend binds them.
+const SAMPLERS: [&str; SAMPLER_COUNT] = ["nearest_clamp", "linear_clamp", "nearest_mipped", "linear_mipped", "linear_repeat_mipped"];
 
 pub mod usage {
     pub const STORAGE: u32 = 1;

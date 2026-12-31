@@ -2514,7 +2514,7 @@ fn check_patterns(
 fn model_file(mods: &[ModMeta], name: &str) -> Option<String> {
     let (ns, path) = name.split_once(':')?;
     let dir = &mods.iter().find(|m| m.id == ns)?.assets;
-    std::fs::read_to_string(dir.join("models").join(format!("{path}.json"))).ok()
+    crate::files::read_to_string(&dir.join("models").join(format!("{path}.json"))).ok()
 }
 
 fn freeze_tints(

@@ -42,6 +42,8 @@ struct Texture {
     desc: TextureDesc,
     /// Index into the texture table, `u32::MAX` for depth.
     index: u32,
+    /// Its layer, where textures are layers of array textures (see `Layers`).
+    layer: u32,
 }
 
 enum Kind {
@@ -77,7 +79,7 @@ struct Table {
 }
 
 impl Table {
-    fn group(&mut self, device: &wgpu::Device, without: u32) -> wgpu::BindGroup {
+    fn group(&mut self, device: &wgpu::Device, without: u32, immediates: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
         if let Some(g) = self.groups.get(&without) {
             return g.clone();
         }
@@ -92,11 +94,339 @@ impl Table {
         for (i, s) in self.samplers.iter().enumerate() {
             entries.push(wgpu::BindGroupEntry { binding: 1 + i as u32, resource: wgpu::BindingResource::Sampler(s) });
         }
+        if let Some(raw) = immediates {
+            entries.push(wgpu::BindGroupEntry {
+                binding: weft_render::IMMEDIATE_BINDING,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: raw, offset: 0, size: None }),
+            });
+        }
         let g = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("textures"), layout: &self.layout, entries: &entries });
         self.groups.insert(without, g.clone());
         g
     }
 }
+
+/// Textures as layers of array textures, for a GPU that binds few at once (a browser's, see
+/// `weft_render::set_texture_layers`): those of one size, format and mip count are the layers
+/// of one array texture, a class; shaders find them through the entries buffer. Each texture is
+/// still its own: its layer has its size and its mips.
+struct Layers {
+    /// Class 0 is the blank: one layer of nothing, where every texture without a place is.
+    classes: Vec<Option<Class>>,
+    blank: wgpu::TextureView,
+    /// The blank as one layer: what a texture without a place is drawn as, when drawn into.
+    blank_layer: wgpu::TextureView,
+    /// Which layer of which class a texture is: an entry per texture, a texel each, in a texture,
+    /// as a GPU may not let the vertex stage read a buffer.
+    entries: wgpu::Texture,
+    entry_view: wgpu::TextureView,
+    /// The entries as last written: `class << 16 | layer`.
+    table: Vec<u32>,
+    free: Vec<u32>,
+    /// Layers a class holds at most: the device's limit on a texture's third dimension.
+    limit: u32,
+    /// Textures that found no place, and are drawn as the blank.
+    misses: u32,
+    /// What those were, for the log.
+    missed: Vec<String>,
+    /// Entries of the table given out so far: the table itself is made whole, up front.
+    used: u32,
+    /// The class the last texture drawn into of a size took: the next one takes another, as a
+    /// pass can't read the class of what it draws into, and chains of passes read the one before.
+    last_target: std::collections::HashMap<(u32, u32, u32, wgpu::TextureFormat), usize>,
+}
+
+struct Class {
+    raw: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+    mips: u32,
+    format: wgpu::TextureFormat,
+    capacity: u32,
+    next: u32,
+    free: Vec<u32>,
+    /// Whether it holds textures the game draws into, which a pass can't read the class of.
+    target: bool,
+}
+
+impl Layers {
+    /// What one class holds at most, in bytes: a browser's memory is not the desktop's.
+    const BUDGET: u64 = 32 << 20;
+
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Layers {
+        let blank = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("blank textures"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        // The table sees it as an array, as the classes; a texture without a place is its layer.
+        let view =
+            blank.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let blank_layer = blank.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_array_layer: 0,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
+        let empty = Class {
+            raw: blank,
+            view: view.clone(),
+            width: 1,
+            height: 1,
+            mips: 1,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            capacity: 1,
+            next: 1,
+            free: Vec::new(),
+            target: false,
+        };
+        let entries = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("texture entries"),
+            size: wgpu::Extent3d { width: Self::ENTRY_ROW, height: MAX_TEXTURES / Self::ENTRY_ROW, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let entry_view = entries.create_view(&Default::default());
+        // Every entry is the blank's until a texture takes it.
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &entries, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &vec![0u8; MAX_TEXTURES as usize * 4],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(Self::ENTRY_ROW * 4), rows_per_image: None },
+            wgpu::Extent3d { width: Self::ENTRY_ROW, height: MAX_TEXTURES / Self::ENTRY_ROW, depth_or_array_layers: 1 },
+        );
+        let classes = std::iter::once(Some(empty))
+            .chain((1..weft_render::LAYER_CLASSES).map(|_| None))
+            .collect();
+        Layers {
+            classes,
+            blank: view,
+            blank_layer,
+            entries,
+            entry_view,
+            table: vec![0; MAX_TEXTURES as usize],
+            free: Vec::new(),
+            limit: device.limits().max_texture_dimension_2d,
+            misses: 0,
+            missed: Vec::new(),
+            used: 0,
+            last_target: Default::default(),
+        }
+    }
+
+    /// Entries per row of the entries texture, and so per copy: a row is 1,024 bytes.
+    const ENTRY_ROW: u32 = 256;
+
+    /// A class for textures of `desc`'s size: as many layers as the budget, and the device, hold.
+    fn class(device: &wgpu::Device, desc: &TextureDesc, format: wgpu::TextureFormat, limit: u32) -> Class {
+        let target = desc.render_target;
+        let bytes: u64 = (0..desc.mips)
+            .map(|m| u64::from((desc.width >> m).max(1)) * u64::from((desc.height >> m).max(1)))
+            .sum::<u64>()
+            * u64::from(desc.format.bytes_per_pixel());
+        // 2,048 layers is what WebGL2 guarantees and WebGPU's default: a device's own limit may
+        // say more (a browser's reports 16,384) while its array textures hold fewer.
+        let capacity = (Self::BUDGET / bytes).clamp(1, u64::from(limit.min(2048))) as u32;
+        let raw = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("textures of one size"),
+            size: wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: capacity },
+            mip_level_count: desc.mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = raw.create_view(&Default::default());
+        Class { view, width: desc.width, height: desc.height, mips: desc.mips, format, capacity, next: 0, free: Vec::new(), target, raw }
+    }
+
+    /// The blank, for a texture that found no place: counted, with what it was.
+    fn blank(&mut self, desc: &TextureDesc, format: wgpu::TextureFormat, why: &str) -> (wgpu::Texture, wgpu::TextureView, u32, u32) {
+        self.misses += 1;
+        self.missed.push(format!(
+            "{why}: {}x{} mips {} {format:?}{}",
+            desc.width,
+            desc.height,
+            desc.mips,
+            if desc.render_target { " target" } else { "" }
+        ));
+        (self.classes[0].as_ref().unwrap().raw.clone(), self.blank_layer.clone(), 0, 0)
+    }
+
+    /// A texture's class, which a pass drawing into it leaves out of the table.
+    fn class_of(&self, entry: u32) -> u32 {
+        self.table[entry as usize] >> 16
+    }
+
+    /// A place for a texture of `desc`: its class's texture, the view of its layer, its entry
+    /// and the layer. A texture without a place is the blank, which is drawn as nothing.
+    fn place(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        desc: &TextureDesc,
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::Texture, wgpu::TextureView, u32, u32) {
+        // Textures the game draws into are a class of their own from those it reads, and take
+        // turns between two, as a pass can't read the class of the texture it draws into.
+        let target = desc.render_target;
+        let same = |c: &Class| (c.width, c.height, c.mips, c.format, c.target) == (desc.width, desc.height, desc.mips, format, target);
+        let room = |c: &Class| !c.free.is_empty() || c.next < c.capacity;
+        let key = (desc.width, desc.height, desc.mips, format);
+        let last = if target { self.last_target.get(&key).copied() } else { None };
+        let class = if let Some(class) = self
+            .classes
+            .iter()
+            .enumerate()
+            .position(|(k, c)| {
+                c.as_ref()
+                    .is_some_and(|c| same(c) && room(c) && Some(k) != last)
+            })
+            .or_else(|| {
+                self.classes
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| same(c) && room(c)))
+            }) {
+            class
+        } else if let Some(free) = self.classes.iter().position(Option::is_none) {
+            let class = Self::class(device, desc, format, self.limit);
+            self.classes[free] = Some(class);
+            free
+        } else {
+            return self.blank(desc, format, "no class slot");
+        };
+        let c = self.classes[class].as_mut().unwrap();
+        let free = c.free.pop();
+        let Some(layer) = free.or_else(|| {
+            (c.next < c.capacity).then(|| {
+                c.next += 1;
+                c.next - 1
+            })
+        }) else {
+            return self.blank(desc, format, "no layer");
+        };
+        let entry = match self.free.pop() {
+            Some(entry) => entry,
+            None if self.used < MAX_TEXTURES => {
+                self.used += 1;
+                self.used - 1
+            }
+            // The table is full: nothing more can be told apart.
+            None => return self.blank(desc, format, "no entry"),
+        };
+        self.table[entry as usize] = ((class as u32) << 16) | layer;
+        if target {
+            self.last_target.insert(key, class);
+        }
+        let view = c.raw.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_array_layer: layer,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
+        let raw = c.raw.clone();
+        self.write_row(queue, entry);
+        (raw, view, entry, layer)
+    }
+
+    /// The table as a pass binds it: the classes' arrays, a class a pass draws into left out and
+    /// the blank in its place, as wgpu refuses a texture bound while drawn to.
+    fn group(&mut self, device: &wgpu::Device, table: &mut Table, without: u32, immediates: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
+        if let Some(g) = table.groups.get(&without) {
+            return g.clone();
+        }
+        let mut entries = Vec::with_capacity(weft_render::LAYER_CLASSES as usize + 2 + SAMPLER_COUNT);
+        for (k, class) in self.classes.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: k as u32,
+                resource: wgpu::BindingResource::TextureView(match class {
+                    Some(c) if k as u32 != without => &c.view,
+                    _ => &self.blank,
+                }),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: weft_render::LAYER_CLASSES,
+            resource: wgpu::BindingResource::TextureView(&self.entry_view),
+        });
+        for (i, s) in table.samplers.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: weft_render::LAYER_CLASSES + 1 + i as u32,
+                resource: wgpu::BindingResource::Sampler(s),
+            });
+        }
+        if let Some(raw) = immediates {
+            entries.push(wgpu::BindGroupEntry {
+                binding: weft_render::IMMEDIATE_BINDING,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: raw, offset: 0, size: None }),
+            });
+        }
+        let g = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("textures"), layout: &table.layout, entries: &entries });
+        table.groups.insert(without, g.clone());
+        g
+    }
+
+    /// Gives a texture back its entry and its layer.
+    fn release(&mut self, queue: &wgpu::Queue, entry: u32) {
+        let e = self.table[entry as usize];
+        if e == 0 {
+            return;
+        }
+        let (class, layer) = (e >> 16, e & 0xffff);
+        self.table[entry as usize] = 0;
+        self.write_row(queue, entry);
+        self.free.push(entry);
+        if class != 0 {
+            self.classes[class as usize]
+                .as_mut()
+                .unwrap()
+                .free
+                .push(layer);
+        }
+    }
+
+    /// Writes the row of the entries texture an entry is in.
+    fn write_row(&self, queue: &wgpu::Queue, entry: u32) {
+        let row = entry >> 8;
+        let bytes: Vec<u8> = self.table[row as usize * Self::ENTRY_ROW as usize..(row as usize + 1) * Self::ENTRY_ROW as usize]
+            .iter()
+            .flat_map(|e| e.to_le_bytes())
+            .collect();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.entries,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: row, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(Self::ENTRY_ROW * 4), rows_per_image: None },
+            wgpu::Extent3d { width: Self::ENTRY_ROW, height: 1, depth_or_array_layers: 1 },
+        );
+    }
+}
+
+/// The immediates of every draw where the GPU has none of its own: one buffer, a region per frame
+/// slot, each draw's values at an offset (256-byte aligned, as a binding's offset must be) that
+/// the pass binds the buffer at.
+struct Immediates {
+    raw: wgpu::Buffer,
+    /// How much of each slot's region is written.
+    at: [u64; FRAMES],
+}
+
+/// The immediates a frame has room for.
+const IMMEDIATE_REGION: u64 = 16 << 20;
 
 /// A frame slot: its last submission and what to read back once that is done.
 #[derive(Default)]
@@ -161,6 +491,11 @@ pub struct WgpuBackend {
     variants: PipelineVariants,
     msaa_mask: u32,
     table: Table,
+    /// Textures as layers of array textures, where the GPU binds few (see `weft_render::set_texture_layers`).
+    layers: Option<Layers>,
+    /// The immediates of every draw where the GPU has none of its own (see
+    /// `weft_render::set_software_immediates`).
+    immediates: Option<Immediates>,
     /// Group 1 bind groups by what is in them, with the frame they were last used in.
     groups: HashMap<GroupKey, (wgpu::BindGroup, u64)>,
     frame_no: u64,
@@ -457,31 +792,76 @@ impl WgpuBackend {
             height: desc.height.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: FRAMES as u32,
-            alpha_mode: caps
-                .alpha_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            // Opaque where the surface can be: the game writes the picture's color, not a
+            // transparency for the page behind it (a browser's default is premultiplied).
+            alpha_mode: if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+                wgpu::CompositeAlphaMode::Opaque
+            } else {
+                caps.alpha_modes
+                    .first()
+                    .copied()
+                    .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+            },
             view_formats: if view_format == format { Vec::new() } else { vec![view_format] },
             color_space: Default::default(),
         };
 
         let all = wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE;
-        let mut entries = vec![wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: all,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: std::num::NonZeroU32::new(table),
-        }];
-        for i in 0..SAMPLER_COUNT as u32 {
+        let mut entries = Vec::new();
+        if weft_render::texture_layers() {
+            // Layers of array textures, and the entries saying of which layer each texture is.
+            for k in 0..weft_render::LAYER_CLASSES {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: k,
+                    visibility: all,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+            }
             entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 1 + i,
+                binding: weft_render::LAYER_CLASSES,
+                visibility: all,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        } else {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: all,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: std::num::NonZeroU32::new(table),
+            });
+        }
+        for _ in 0..SAMPLER_COUNT as u32 {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: entries.len() as u32,
                 visibility: all,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            });
+        }
+        if weft_render::software_immediates() {
+            // Where the GPU has no immediates, they are a buffer each draw's values are written to.
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: weft_render::IMMEDIATE_BINDING,
+                visibility: all,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
                 count: None,
             });
         }
@@ -566,6 +946,16 @@ impl WgpuBackend {
             }
         });
         let views = if table < MAX_TEXTURES { vec![Some(blank.clone())] } else { Vec::new() };
+        let layers = weft_render::texture_layers().then(|| Layers::new(&device, &queue));
+        let immediates = weft_render::software_immediates().then(|| Immediates {
+            raw: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("immediates"),
+                size: IMMEDIATE_REGION * FRAMES as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            at: [0; FRAMES],
+        });
         let mut backend = WgpuBackend {
             device,
             queue,
@@ -592,6 +982,8 @@ impl WgpuBackend {
                 size: table as usize,
                 views,
             },
+            layers,
+            immediates,
             groups: HashMap::new(),
             frame_no: 0,
             internal,
@@ -618,6 +1010,43 @@ impl WgpuBackend {
         self.config.height = h;
         self.surface.configure(&self.device, &self.config);
         self.dirty_surface = false;
+    }
+
+    /// What a pass drawing into texture `index` leaves out of the table: the texture or, where
+    /// textures are layers, its class (a pass can't read the texture it draws into).
+    fn without(&self, index: u32) -> u32 {
+        match &self.layers {
+            Some(layers) if index != u32::MAX => layers.class_of(index),
+            _ => index,
+        }
+    }
+
+    /// The table as a pass binds it, the one a pass draws into left out.
+    fn texture_group(&mut self, without: u32) -> wgpu::BindGroup {
+        let immediates = self.immediates.as_ref().map(|i| &i.raw);
+        match &mut self.layers {
+            Some(layers) => layers.group(&self.device, &mut self.table, without, immediates),
+            None => self.table.group(&self.device, without, immediates),
+        }
+    }
+
+    /// Writes a draw's immediates to this frame slot's region of the buffer, and says where the
+    /// pass binds it (see `Immediates`). `None` where the GPU has immediates of its own.
+    fn push_immediates(&mut self, bytes: &[u8]) -> Option<u32> {
+        let slot = self.slot;
+        let immediates = self.immediates.as_mut()?;
+        let base = IMMEDIATE_REGION * slot as u64;
+        let at = immediates.at[slot];
+        // A binding's offset is 256 bytes aligned.
+        let start = (at + 255) & !255;
+        if base + start + bytes.len() as u64 > IMMEDIATE_REGION * (slot as u64 + 1) {
+            log::warn!("a frame asked for more immediates than a frame slot holds");
+            return None;
+        }
+        self.queue
+            .write_buffer(&immediates.raw, base + start, bytes);
+        immediates.at[slot] = start + bytes.len() as u64;
+        Some((base + start) as u32)
     }
 
     fn format(&self, f: Format) -> wgpu::TextureFormat {
@@ -760,19 +1189,28 @@ impl WgpuBackend {
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &layouts[..if group.is_some() { 2 } else { 1 }],
-                immediate_size: shader.push_constant_size,
+                immediate_size: if weft_render::software_immediates() { 0 } else { shader.push_constant_size },
             });
         (layout, group)
     }
 
-    /// Makes something with errors caught instead of logged, and returns the first.
+    /// Makes something with errors caught instead of logged, and returns the first. A browser's
+    /// scope comes back later than a frame can wait: there the errors are logged as they come.
     fn checked<T>(&self, label: &str, make: impl FnOnce() -> T) -> Result<T, Error> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = make();
-        match pollster::block_on(scope.pop()) {
-            Some(wgpu::Error::Validation { description, .. }) => Err(Error(format!("{label}: {description}"))),
-            Some(e) => Err(Error(format!("{label}: {e}"))),
-            None => Ok(made),
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = label;
+            return Ok(make());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let made = make();
+            match pollster::block_on(scope.pop()) {
+                Some(wgpu::Error::Validation { description, .. }) => Err(Error(format!("{label}: {description}"))),
+                Some(e) => Err(Error(format!("{label}: {e}"))),
+                None => Ok(made),
+            }
         }
     }
 
@@ -1036,46 +1474,66 @@ impl Backend for WgpuBackend {
         } else {
             U::TEXTURE_BINDING | U::COPY_DST
         };
-        let raw = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: 1 },
-            mip_level_count: desc.mips,
-            sample_count: desc.samples,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format(desc.format),
-            usage,
-            view_formats: &[],
-        });
-        let view = raw.create_view(&Default::default());
-        let index = if depth || desc.samples > 1 {
-            u32::MAX
+        let layered = self.layers.is_some() && !depth && desc.samples == 1;
+        let format = self.format(desc.format);
+        let (raw, view, index, layer) = if layered {
+            self.layers
+                .as_mut()
+                .unwrap()
+                .place(&self.device, &self.queue, desc, format)
         } else {
-            let t = &mut self.table;
-            let index = t.free.pop().unwrap_or(t.views.len() as u32);
-            if index >= t.size as u32 {
-                // A small table: slot 0 is the blank one, which every texture beyond it is.
-                0
+            let raw = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: 1 },
+                mip_level_count: desc.mips,
+                sample_count: desc.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format(desc.format),
+                usage,
+                view_formats: &[],
+            });
+            let view = raw.create_view(&Default::default());
+            let index = if depth || desc.samples > 1 {
+                u32::MAX
             } else {
-                assert!(index < MAX_TEXTURES, "more than {MAX_TEXTURES} textures");
-                if index as usize == t.views.len() {
-                    t.views.push(None);
+                let t = &mut self.table;
+                let index = t.free.pop().unwrap_or(t.views.len() as u32);
+                if index >= t.size as u32 {
+                    // A small table: slot 0 is the blank one, which every texture beyond it is.
+                    0
+                } else {
+                    assert!(index < MAX_TEXTURES, "more than {MAX_TEXTURES} textures");
+                    if index as usize == t.views.len() {
+                        t.views.push(None);
+                    }
+                    t.views[index as usize] = Some(view.clone());
+                    t.groups.clear();
+                    index
                 }
-                t.views[index as usize] = Some(view.clone());
-                t.groups.clear();
-                index
-            }
+            };
+            (raw, view, index, 0)
         };
         TextureId(
             self.textures
-                .insert(Texture { raw, view, desc: desc.clone(), index }),
+                .insert(Texture { raw, view, desc: desc.clone(), index, layer }),
         )
     }
 
     fn write_texture(&mut self, texture: TextureId, mip: u32, data: &[u8]) {
         let t = self.textures.get(texture.0);
+        // A texture without a place among the layers is the blank: nothing to upload into.
+        if self.layers.is_some() && t.index == 0 {
+            return;
+        }
         let (w, h) = ((t.desc.width >> mip).max(1), (t.desc.height >> mip).max(1));
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &t.raw, mip_level: mip, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.raw,
+                mip_level: mip,
+                // Its layer, where textures are layers of array textures.
+                origin: wgpu::Origin3d { x: 0, y: 0, z: t.layer },
+                aspect: wgpu::TextureAspect::All,
+            },
             data,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * t.desc.format.bytes_per_pixel()), rows_per_image: None },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1089,11 +1547,14 @@ impl Backend for WgpuBackend {
     fn destroy_texture(&mut self, texture: TextureId) {
         if let Some(t) = self.textures.remove(texture.0)
             && t.index != u32::MAX
-            && (t.index != 0 || self.table.size == MAX_TEXTURES as usize)
         {
-            self.table.views[t.index as usize] = None;
-            self.table.free.push(t.index);
-            self.table.groups.clear();
+            if let Some(layers) = &mut self.layers {
+                layers.release(&self.queue, t.index);
+            } else {
+                self.table.views[t.index as usize] = None;
+                self.table.free.push(t.index);
+                self.table.groups.clear();
+            }
         }
     }
 
@@ -1203,6 +1664,10 @@ impl Backend for WgpuBackend {
 
     fn begin_frame(&mut self) -> Option<FrameInfo> {
         self.ensure_slot_ready();
+        // The slot's last frame has read its immediates by now.
+        if let Some(immediates) = &mut self.immediates {
+            immediates.at[self.slot] = 0;
+        }
         if self.dirty_surface {
             self.configure();
         }
@@ -1242,6 +1707,29 @@ impl Backend for WgpuBackend {
         let first_query = slot as u32 * MAX_MARKS;
         // Uploads went ahead of the encoder: they take no time here.
         let mut marks = 0;
+        // Once, where the textures went: a browser's GPU binds few at once.
+        if self.frame_no == 3
+            && let Some(layers) = &self.layers
+        {
+            for (k, class) in layers
+                .classes
+                .iter()
+                .enumerate()
+                .filter_map(|(k, c)| c.as_ref().map(|c| (k, c)))
+            {
+                log::info!(
+                    "texture class {k}: {}x{} mips {} {:?} capacity {} taken {}{}",
+                    class.width,
+                    class.height,
+                    class.mips,
+                    class.format,
+                    class.capacity,
+                    class.next,
+                    if class.target { " (drawn into)" } else { "" }
+                );
+            }
+            log::info!("textures without a place: {}", layers.missed.join(", "));
+        }
         if let Some(t) = &self.timer {
             enc.write_timestamp(&t.queries, first_query);
             enc.write_timestamp(&t.queries, first_query + 1);
@@ -1269,7 +1757,7 @@ impl Backend for WgpuBackend {
                                 let t = self.textures.get(t.0);
                                 size = (t.desc.width, t.desc.height);
                                 samples = t.desc.samples;
-                                without = t.index;
+                                without = self.without(t.index);
                                 t.view.clone()
                             }
                         };
@@ -1289,7 +1777,7 @@ impl Backend for WgpuBackend {
                         Target::Surface => surface_view.clone(),
                         Target::Texture(id) => {
                             let tex = self.textures.get(id.0);
-                            without = tex.index;
+                            without = self.without(tex.index);
                             tex.view.clone()
                         }
                     });
@@ -1364,13 +1852,22 @@ impl Backend for WgpuBackend {
                     let Some((group, immediates)) = self.prepare(&mut bound, list, &mut read_back) else { continue };
                     if fresh {
                         pass.set_pipeline(&raw);
-                        pass.set_bind_group(0, &self.table.group(&self.device, *without), &[]);
+                        let table = self.texture_group(*without);
+                        if self.immediates.is_some() {
+                            // With software immediates the table's binding has one offset, of none yet.
+                            pass.set_bind_group(0, &table, &[0]);
+                        } else {
+                            pass.set_bind_group(0, &table, &[]);
+                        }
                     }
                     if let Some(g) = group {
                         pass.set_bind_group(1, &g, &[]);
                     }
                     if let Some(d) = immediates {
-                        pass.set_immediates(0, d);
+                        match self.push_immediates(d) {
+                            Some(at) => pass.set_bind_group(0, &self.texture_group(*without), &[at]),
+                            None => pass.set_immediates(0, d),
+                        }
                     }
                     if bound.stale[3]
                         && let Some(b) = bound.index
@@ -1411,13 +1908,21 @@ impl Backend for WgpuBackend {
                     let Some((group, immediates)) = self.prepare(&mut bound, list, &mut read_back) else { continue };
                     if fresh {
                         cp.set_pipeline(&raw);
-                        cp.set_bind_group(0, &self.table.group(&self.device, u32::MAX), &[]);
+                        let table = self.texture_group(u32::MAX);
+                        if self.immediates.is_some() {
+                            cp.set_bind_group(0, &table, &[0]);
+                        } else {
+                            cp.set_bind_group(0, &table, &[]);
+                        }
                     }
                     if let Some(g) = group {
                         cp.set_bind_group(1, &g, &[]);
                     }
                     if let Some(d) = immediates {
-                        cp.set_immediates(0, d);
+                        match self.push_immediates(d) {
+                            Some(at) => cp.set_bind_group(0, &self.texture_group(u32::MAX), &[at]),
+                            None => cp.set_immediates(0, d),
+                        }
                     }
                     cp.dispatch_workgroups(x, y, z);
                 }

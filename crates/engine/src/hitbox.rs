@@ -111,7 +111,7 @@ pub fn bind_rigs(
     let read = |name: &str, folder: &str, ext: &str| {
         let (ns, file) = name.split_once(':').unwrap_or(("core", name));
         let root = if ns == "core" { core } else { &mods.iter().find(|m| m.id == ns)?.assets };
-        std::fs::read_to_string(root.join(folder).join(format!("{file}.{ext}"))).ok()
+        crate::files::read_to_string(&root.join(folder).join(format!("{file}.{ext}"))).ok()
     };
     let clips = |name: &str| match read(name, "animations", "animation.json") {
         Some(src) => model::load_animations(&src).map(|a| a.into_iter().map(Arc::new).collect::<Vec<_>>()),

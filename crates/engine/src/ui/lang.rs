@@ -33,7 +33,7 @@ fn load_code(assets: &Assets, code: &str) -> FxHashMap<String, String> {
     let mut map = FxHashMap::default();
     for (name, path) in assets.layers("lang", "lang") {
         if name.ends_with(&format!(":{code}")) {
-            if let Ok(src) = std::fs::read_to_string(&path) {
+            if let Ok(src) = crate::files::read_to_string(&path) {
                 parse(&src, &mut map);
             }
         }
@@ -108,7 +108,7 @@ impl Lang {
             if out.get(&code).is_some_and(|n| n != &code) {
                 continue;
             }
-            let first = std::fs::read_to_string(&path).ok().and_then(|s| {
+            let first = crate::files::read_to_string(&path).ok().and_then(|s| {
                 s.lines()
                     .find(|l| l.trim_start().starts_with("language.name"))
                     .and_then(|l| l.split_once('='))

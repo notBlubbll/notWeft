@@ -78,7 +78,7 @@ pub(crate) fn custom_sun_shaders() -> bool {
 
 fn pack_source(name: &str) -> Option<String> {
     let path = SHADER_PACK.read().unwrap().as_ref().map(|d| d.join(name))?;
-    std::fs::read_to_string(path)
+    crate::files::read_to_string(&path)
         .ok()
         .map(|s| without_bom(&s).to_string())
 }

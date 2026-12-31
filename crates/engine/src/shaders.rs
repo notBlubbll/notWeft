@@ -74,7 +74,7 @@ pub fn snippets(assets: &Assets, hook: &Hook) -> Vec<(String, String)> {
         .filter_map(|(name, path)| {
             let (ns, rel) = name.split_once(':')?;
             let short = rel.strip_prefix(&prefix)?;
-            Some((format!("{ns}:{short}"), std::fs::read_to_string(path).ok()?))
+            Some((format!("{ns}:{short}"), crate::files::read_to_string(&path).ok()?))
         })
         .collect()
 }

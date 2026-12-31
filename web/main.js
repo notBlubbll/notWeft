@@ -73,3 +73,8 @@ play.addEventListener('click', async () => {
     console.error(e);
   }
 });
+
+// A test or a screenshot can start without a click: open the page with `?auto=1`.
+if (/[?&]auto=1(&|$)/.test(location.search)) {
+  play.click();
+}

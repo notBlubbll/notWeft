@@ -388,7 +388,7 @@ fn load_static(path: &Path) -> Result<StaticSoundData, kira::sound::FromFileErro
 /// A browser has no `from_file`: the file is read and decoded whole instead.
 #[cfg(target_arch = "wasm32")]
 fn load_static(path: &Path) -> Result<StaticSoundData, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = crate::files::read(path).map_err(|e| e.to_string())?;
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
 }
 

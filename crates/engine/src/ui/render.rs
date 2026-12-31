@@ -411,7 +411,7 @@ impl UiRenderer {
             let kind = crate::content::try_content()
                 .map(|c| c.game.entities[c.game.player_kind as usize].texture.clone())
                 .unwrap_or_default();
-            let skin = std::fs::read(path)
+            let skin = crate::files::read(std::path::Path::new(path))
                 .ok()
                 .or_else(|| assets.read(&kind, "textures", "png"));
             let loaded = skin

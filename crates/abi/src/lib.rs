@@ -84,11 +84,7 @@ impl From<BlockPos> for [i32; 3] {
 
 impl From<BlockPos> for Vec3 {
     fn from(p: BlockPos) -> Self {
-        Self {
-            x: p.x as f64,
-            y: p.y as f64,
-            z: p.z as f64,
-        }
+        Self { x: p.x as f64, y: p.y as f64, z: p.z as f64 }
     }
 }
 

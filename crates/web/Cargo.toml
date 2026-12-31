@@ -17,3 +17,8 @@ zip.workspace = true
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
+base = { path = "../../mods/base" }
+weft_abi = { path = "../abi" }
+
+[build-dependencies]
+zip.workspace = true

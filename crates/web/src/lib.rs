@@ -1,6 +1,6 @@
 //! The game as a WebAssembly module for the web/ site on GitHub Pages. It runs the engine on the
 //! `web` renderer. Mods are native libraries the engine loads at run time, which a browser can't
-//! do, so this build starts the engine alone, without the game mod.
+//! do, so the game mod is built into this module (see `prepare`), with the game's files.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -8,10 +8,27 @@ use wasm_bindgen::prelude::*;
 use weft_engine::{Options, Renderers};
 use weft_render::{Backend, BackendDesc, Error};
 
+// The game mod is linked in for its `weft_mod` export alone; this keeps rustc from dropping it
+// as a crate nothing here names.
+extern crate base;
+
 fn web(desc: &BackendDesc) -> Result<Box<dyn Backend>, Error> {
     weft_web::WebBackend::new(desc)
 }
 const RENDERERS: Renderers = &[("web", web)];
+
+/// The game's files: every mod's assets and the engine's, as build.rs packed them.
+static GAME: &[u8] = include_bytes!(env!("GAME_ZIP"));
+unsafe extern "C" {
+    /// The game mod's entry, as a loaded library would export it.
+    #[link_name = "weft_mod"]
+    fn weft_mod() -> *const weft_abi::ModDecl;
+}
+
+/// The game mod's entry, as a loaded library would export it.
+unsafe fn base_entry() -> *const weft_abi::ModDecl {
+    unsafe { weft_mod() }
+}
 
 /// Waits for the page's GPU before the game starts: in a browser, wgpu's setup waits on the page's
 /// promises, which the game's start can't wait for. Call it before `start`.
@@ -20,6 +37,9 @@ pub async fn prepare() -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
     // The engine's log goes to the page's console (no file to write in a browser).
     weft_engine::log::init(None, false, "");
+    // The game's files, and the game mod built into this module: a browser can't load libraries.
+    weft_engine::files::mount(GAME).map_err(|e| JsValue::from_str(&format!("the game's files: {e}")))?;
+    weft_engine::modloader::add_builtin("base", std::path::PathBuf::from("mods/base"), base_entry);
     weft_web::prepare()
         .await
         .map_err(|e| JsValue::from_str(&e.0))

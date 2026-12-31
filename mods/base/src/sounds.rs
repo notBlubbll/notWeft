@@ -147,11 +147,7 @@ pub fn register(r: &mut Registry) {
         .spot_distance(0.0, 0.0);
 
     r.sound(&EAT)
-        .files(&[
-            "eat/eat1",
-            "eat/eat2",
-            "eat/eat3",
-        ])
+        .files(&["eat/eat1", "eat/eat2", "eat/eat3"])
         .category(&sound_categories::PLAYERS)
         .range(16.0)
         .pitch(0.85, 1.15);

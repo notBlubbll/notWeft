@@ -64,7 +64,7 @@ impl Assets {
     }
 
     pub fn read(&self, name: &str, kind: &str, ext: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path(name, kind, ext)?).ok()
+        crate::files::read(&self.path(name, kind, ext)?).ok()
     }
 
     /// The connected texture rules of texture `name` (`client::ctm`): `<name>/<last part>.ctm`
@@ -100,7 +100,7 @@ impl Assets {
     pub fn picture(&self, name: &str) -> String {
         let Some(src) = self
             .ctm_rules(name)
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|p| crate::files::read(&p).ok())
             .map(|b| String::from_utf8_lossy(&b).into_owned())
         else {
             return name.to_string();
@@ -182,10 +182,9 @@ impl Assets {
 }
 
 fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
+    let Ok(entries) = crate::files::read_dir(dir) else { return };
+    for (p, is_dir) in entries {
+        if is_dir {
             walk(&p, f);
         } else {
             f(&p);
@@ -226,7 +225,7 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
 }
 
 pub fn decode_png_file(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    let img = decode_png(&std::fs::read(path).ok()?)?;
+    let img = decode_png(&crate::files::read(path).ok()?)?;
     Some((img.width, img.height, img.rgba))
 }
 
@@ -279,7 +278,7 @@ pub fn emission_mask(assets: &Assets, name: &str) -> Option<Image> {
     let read = |suffix: &str| {
         assets
             .beside(name, "textures", "png", suffix)
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|p| crate::files::read(&p).ok())
             .and_then(|b| decode_png(&b))
     };
     if let Some(mut img) = read("_e") {
@@ -540,18 +539,27 @@ pub fn texture_stamp(assets: &Assets, name: &str) -> u64 {
     let name = &assets.picture(name);
     let mut h = weft_noise::FNV;
     for (n, ext) in [(name.to_string(), "png"), (name.to_string(), "anim"), (format!("{name}_e"), "png"), (format!("{name}_s"), "png")] {
-        let meta = assets
+        #[cfg(not(target_arch = "wasm32"))]
+        let (len, time) = assets
             .path(&n, "textures", ext)
-            .and_then(|p| std::fs::metadata(p).ok());
-        let (len, time) = meta.map_or((u64::MAX, 0), |m| {
-            (
-                m.len(),
-                m.modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos() as u64),
-            )
-        });
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or((u64::MAX, 0), |m| {
+                (
+                    m.len(),
+                    m.modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos() as u64),
+                )
+            });
+        #[cfg(target_arch = "wasm32")]
+        let (len, time) = (
+            assets
+                .path(&n, "textures", ext)
+                .and_then(|p| crate::files::len(&p))
+                .unwrap_or(u64::MAX),
+            0,
+        );
         for v in [len, time] {
             h = weft_noise::fnv_step(h, v);
         }

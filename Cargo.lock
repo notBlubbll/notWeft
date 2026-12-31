@@ -5637,10 +5637,12 @@ dependencies = [
 name = "weft_web_app"
 version = "26.12.2"
 dependencies = [
+ "base",
  "console_error_panic_hook",
  "log",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "weft_abi",
  "weft_engine",
  "weft_noise",
  "weft_render",

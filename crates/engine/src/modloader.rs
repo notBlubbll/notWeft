@@ -94,67 +94,108 @@ pub(crate) fn check_arch(mut reader: impl std::io::Read) -> Result<(), String> {
     Ok(())
 }
 
+/// A mod built into the executable, as a browser build's are (it can't load libraries): the
+/// function a loaded library would export, and where its files are among the mounted ones.
+#[cfg(target_arch = "wasm32")]
+pub struct Builtin {
+    pub name: String,
+    pub root: PathBuf,
+    pub entry: unsafe fn() -> *const abi::ModDecl,
+}
+
+#[cfg(target_arch = "wasm32")]
+static BUILTINS: std::sync::Mutex<Vec<Builtin>> = std::sync::Mutex::new(Vec::new());
+
+/// Adds a mod built into this executable (browser builds).
+#[cfg(target_arch = "wasm32")]
+pub fn add_builtin(name: &str, root: PathBuf, entry: unsafe fn() -> *const abi::ModDecl) {
+    BUILTINS
+        .lock()
+        .unwrap()
+        .push(Builtin { name: name.into(), root, entry });
+}
+
 pub fn discover(mod_dirs: &[PathBuf], cache: &Path) -> Vec<DiscoveredMod> {
-    let exe_dir = crate::paths::libraries();
-    let mut found = Vec::new();
-    for dir in mod_dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for path in entries {
-            if path
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-            {
-                continue;
-            }
-            let zipped = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-            if !path.is_dir() && !zipped {
-                continue;
-            }
-            let name = if zipped { path.file_stem() } else { path.file_name() }
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            // For a name found twice, the first dir's copy stays. Before unpacking: another
-            // version unpacked takes away the one before it.
-            if found.iter().any(|f: &DiscoveredMod| f.name == name) {
-                continue;
-            }
-            let source = path.clone();
-            let root = if zipped {
-                match unpack(&path, &cache.join("unpacked"), &name) {
-                    Ok(root) => root,
-                    Err(e) => {
-                        log::error!("mod {}: {e}", path.display());
-                        continue;
-                    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (mod_dirs, cache);
+        let mut found: Vec<DiscoveredMod> = BUILTINS
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| DiscoveredMod {
+                name: b.name.clone(),
+                root: b.root.clone(),
+                library: b.root.join(&b.name),
+                source: b.root.join(&b.name),
+            })
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        return found;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let exe_dir = crate::paths::libraries();
+        let mut found = Vec::new();
+        for dir in mod_dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for path in entries {
+                if path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                {
+                    continue;
                 }
-            } else {
-                path
-            };
-            let file = libloading::library_filename(&name);
-            // Android's is named as Linux's, so it has a folder of its own (`ANDROID`).
-            let android = cfg!(target_os = "android").then(|| root.join(ANDROID).join(&file));
-            let lib = [android, Some(root.join(&file)), exe_dir.as_ref().map(|d| d.join(&file))]
-                .into_iter()
-                .flatten()
-                .find(|p| p.exists());
-            match lib {
-                Some(library) => found.push(DiscoveredMod { name, root, library, source }),
-                // The library is named after the mod (its crate), and so must be the folder or zip.
-                None => log::error!(
-                    "mod {}: no {} in it; a mod's folder or zip is named like its crate",
-                    root.display(),
-                    file.to_string_lossy()
-                ),
+                let zipped = path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+                if !path.is_dir() && !zipped {
+                    continue;
+                }
+                let name = if zipped { path.file_stem() } else { path.file_name() }
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                // For a name found twice, the first dir's copy stays. Before unpacking: another
+                // version unpacked takes away the one before it.
+                if found.iter().any(|f: &DiscoveredMod| f.name == name) {
+                    continue;
+                }
+                let source = path.clone();
+                let root = if zipped {
+                    match unpack(&path, &cache.join("unpacked"), &name) {
+                        Ok(root) => root,
+                        Err(e) => {
+                            log::error!("mod {}: {e}", path.display());
+                            continue;
+                        }
+                    }
+                } else {
+                    path
+                };
+                let file = libloading::library_filename(&name);
+                // Android's is named as Linux's, so it has a folder of its own (`ANDROID`).
+                let android = cfg!(target_os = "android").then(|| root.join(ANDROID).join(&file));
+                let lib = [android, Some(root.join(&file)), exe_dir.as_ref().map(|d| d.join(&file))]
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p.exists());
+                match lib {
+                    Some(library) => found.push(DiscoveredMod { name, root, library, source }),
+                    // The library is named after the mod (its crate), and so must be the folder or zip.
+                    None => log::error!(
+                        "mod {}: no {} in it; a mod's folder or zip is named like its crate",
+                        root.display(),
+                        file.to_string_lossy()
+                    ),
+                }
             }
         }
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        found
     }
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
 }
 
 /// Unpacks a mod archive into `<cache>/<name>-<size>-<mtime>`, unless that is already there;
@@ -464,11 +505,21 @@ pub fn load(
             });
         };
         #[cfg(target_arch = "wasm32")]
-        #[allow(unreachable_code)]
         let (lib, decl): (Lib, *const abi::ModDecl) = {
-            let _ = (dedicated, &lib_path);
-            rejected("a browser can't load libraries".into(), &mut off, &mut errors);
-            continue;
+            let _ = &lib_path;
+            let entry = BUILTINS
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|b| b.name == name)
+                .map(|b| b.entry);
+            match entry {
+                Some(entry) => ((), unsafe { entry() }),
+                None => {
+                    rejected("a browser can't load libraries".into(), &mut off, &mut errors);
+                    continue;
+                }
+            }
         };
         // Windows locks loaded libraries; loading a copy keeps the original rebuildable.
         #[cfg(not(target_arch = "wasm32"))]

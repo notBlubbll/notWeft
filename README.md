@@ -36,7 +36,7 @@ The changes are small on purpose; everything else follows upstream's `master` (s
 - [`backends/wgpu/src/lib.rs`](backends/wgpu/src/lib.rs) — `WgpuBackend::with_backends(desc, backends)`: the same backend on the wgpu APIs you name, tried in order, with no fallback to another. `new` uses it with the platform's own API first, as before.
 - [`backends/dx12`](backends/dx12) — `weft_dx12`: DirectX 12 only, through wgpu. If it cannot run, nothing else is tried: you asked for DX12.
 - [`backends/web`](backends/web) — `weft_web`: in a browser, WebGPU first (`prepare()` waits for it ahead of the engine's start, since wgpu's setup there waits on the page's promises), then WebGL2; on a desktop, wgpu's OpenGL path, which is what WebGL2 is.
-- [`crates/web`](crates/web) — `weft_web_app`: the game as a WebAssembly module (wasm-bindgen), the engine on the `web` engine: `prepare()` then `start()`. It mirrors [`crates/android`](crates/android).
+- [`crates/web`](crates/web) — `weft_web_app`: the game as a WebAssembly module (wasm-bindgen), the engine on the `web` engine, with the game mod `base` linked in and every mod's and the engine's files packed into an archive the module carries (`build.rs`): `prepare()` then `start()`. It mirrors [`crates/android`](crates/android).
 - [`web/`](web) — the page the module runs in (a canvas, a "Click to play" button and a status line), and [`pages.yml`](.github/workflows/pages.yml) that builds the module and deploys the page.
 - [`crates/engine`](crates/engine) — a few `#[cfg(target_arch = "wasm32")]` guards where a library has no API for a plain wasm target (tokio's sockets, mimalloc, arboard, kira's streaming sounds, libloading, iroh's socket binding, and `std::time::Instant`, which panics in a browser — the engine uses [`web-time`](https://crates.io/crates/web-time) instead, which is `std` on every other target). There the window's canvas is put in the page, the log goes to the console, and the work pools run on the page's one thread.
 
@@ -71,9 +71,9 @@ To use only one engine when it is available, pick it in the game's settings (`co
 
 ## Play in the browser
 
-The browser build runs at **https://notblubbll.github.io/notWeft/** — the engine's menus on the `web` engine.
+The browser build runs at **https://notblubbll.github.io/notWeft/** — the game mod built into the module, with its files, on the `web` engine.
 
-How it is built: GitHub Actions ([`pages.yml`](.github/workflows/pages.yml)) builds `weft_web_app` for `wasm32-unknown-unknown`, runs `wasm-bindgen` on it and publishes [`web/`](web) to GitHub Pages. This happens on every push to `master` that touches the engine, a backend or the page, or by hand from the Actions tab.
+How it is built: GitHub Actions ([`pages.yml`](.github/workflows/pages.yml)) builds `weft_web_app` for `wasm32-unknown-unknown`, runs `wasm-bindgen` on it and publishes [`web/`](web) to GitHub Pages. This happens on every push to `master` that touches the engine, a backend or the page, or by hand from the Actions tab. The module carries the game: [`crates/web/build.rs`](crates/web/build.rs) packs every mod's assets and the engine's own into an archive that is embedded in it, and the game mod `base` is linked into it (a browser can't load libraries), so the engine starts with the game's content.
 
 To build it yourself:
 
@@ -88,10 +88,10 @@ python -m http.server -d web          # then open http://localhost:8000 and clic
 
 What works and what does not in a browser today:
 
-- **Works**: loading the page and the module, waiting for the page's GPU (`prepare()`), the engine's start: its canvas, input and the log in the browser console. On the test machine the renderer then reported what it lacked (see the table above).
-- **Does not work yet**: in the test browser the renderer itself (wgpu's browser backends lack the bindless features there). Mods are native libraries the engine loads at run time, and a browser cannot load libraries, so the game mod `base` is not in the browser build yet — there are the engine's menus, no world. Saves and settings have no disk to go to, so nothing is kept between visits. Sound, the clipboard and direct connections to an address (`host:port`) need a desktop; peer-to-peer tickets go through iroh's relay. The build is single-threaded (plain `wasm32-unknown-unknown`, no shared memory): it works in every browser, but the engine's worker threads do not run there, and every pool runs on the page's one thread.
+- **Works**: loading the page and the module, the game's files (the archive is mounted: 1,518 files), the game mod `base` built into it (the log says `1 mods, 641 blocks …`), waiting for the page's GPU (`prepare()`), the engine's start: its canvas, input and the log in the browser console. Verified in the embedded Chromium of the desktop app and in Chrome Beta 161 (headless) on the test machine.
+- **Does not work yet**: in both test browsers the renderer itself could not start, as wgpu 30's browser backends reported neither bindless feature there (see the table above: the game's shaders need a table of 65,536 textures). Saves and settings have no disk to go to, so nothing is kept between visits. Sound, the clipboard and direct connections to an address (`host:port`) need a desktop; peer-to-peer tickets go through iroh's relay. The build is single-threaded (plain `wasm32-unknown-unknown`, no shared memory): it works in every browser, but the engine's worker threads do not run there, and every pool runs on the page's one thread.
 
-Bringing the game mod into the browser build (built in instead of loaded) is the next step.
+Bringing the renderer up in a browser depends on wgpu: with wgpu 30 its browser backends don't report the bindless features the game's shaders are built on (see the table above), so on the test machines the engine started and loaded the game, and only the renderer could not.
 
 To publish to your own GitHub Pages: fork the repo, open Settings → Pages and set the source to **GitHub Actions**, then push to `master` (or run "Web build (GitHub Pages)" from the Actions tab).
 

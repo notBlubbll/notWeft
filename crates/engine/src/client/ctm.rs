@@ -283,7 +283,7 @@ pub fn load(assets: &Assets, c: &Content, looks: &Looks, mut names: Names) -> (C
         let name = names.list[tex as usize].clone();
         let Some(src) = assets
             .ctm_rules(&name)
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|p| crate::files::read(&p).ok())
             .map(|b| String::from_utf8_lossy(&b).into_owned())
         else {
             continue;

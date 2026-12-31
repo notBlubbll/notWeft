@@ -21,6 +21,7 @@ pub mod diag;
 pub mod editor;
 pub mod entries;
 pub mod features;
+pub mod files;
 pub mod game_screens;
 mod generation;
 pub mod hitbox;

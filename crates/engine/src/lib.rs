@@ -103,6 +103,35 @@ pub(crate) fn sleep(duration: std::time::Duration) {
     }
 }
 
+/// This process's id, for names that must not clash between runs. A plain wasm build has none.
+pub(crate) fn pid() -> u32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::process::id();
+    #[cfg(target_arch = "wasm32")]
+    0
+}
+
+/// Waits up to `timeout` for a message from `receiver`: crossbeam's own `recv_timeout` reads the
+/// standard library's clock, which a plain wasm build doesn't have.
+pub(crate) fn recv_timeout<T>(
+    receiver: &crossbeam_channel::Receiver<T>,
+    timeout: std::time::Duration,
+) -> Result<T, crossbeam_channel::RecvTimeoutError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return receiver.recv_timeout(timeout);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = timeout;
+        // Nothing else runs while this waits, so no message can arrive in the meantime: one is
+        // there, or it never comes.
+        match receiver.try_recv() {
+            Ok(msg) => Ok(msg),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+            Err(crossbeam_channel::TryRecvError::Empty) => Err(crossbeam_channel::RecvTimeoutError::Timeout),
+        }
+    }
+}
+
 pub fn init_workers() {
     // The frame's own parallel work (culling, taking terrain) runs here and the main thread
     // waits for it: above the bulk pools, which keep every core busy while loading.
@@ -141,12 +170,13 @@ impl Workers {
         op()
     }
 
-    /// For the next time this thread waits for the pool's work.
+    /// Runs `op` here, now: put off until the pool was next used, a job could wait for good
+    /// (a world to open waited for its files to be read).
     pub fn spawn<OP>(&self, op: OP)
     where
         OP: FnOnce() + Send + 'static,
     {
-        rayon::spawn(op)
+        op()
     }
 
     /// This thread.

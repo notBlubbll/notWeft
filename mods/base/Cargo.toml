@@ -10,3 +10,5 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 weft_sdk.workspace = true
 base_api.workspace = true
+# A browser has no standard clock: `Instant` there comes from the page.
+web-time = "1"

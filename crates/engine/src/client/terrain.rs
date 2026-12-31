@@ -101,6 +101,7 @@ pub fn spawn(gpu: Sender<super::terrain_gpu::Job>, gpu_on: Arc<std::sync::atomic
     let (out_tx, rx) = unbounded();
     let pending = Arc::new(AtomicU64::new(0));
     let p = pending.clone();
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::Builder::new()
         .name("terrain".into())
         .spawn(move || {
@@ -110,7 +111,45 @@ pub fn spawn(gpu: Sender<super::terrain_gpu::Job>, gpu_on: Arc<std::sync::atomic
             t.run(in_rx, gen_rx, out_tx);
         })
         .expect("terrain thread");
+    // A plain wasm build can't start threads: the terrain is kept, and the frame steps it
+    // (`step_inline`).
+    #[cfg(target_arch = "wasm32")]
+    INLINE.with(|cell| {
+        let (gen_tx, gen_rx) = unbounded();
+        let mut terrain = Terrain::new(p, gen_tx);
+        terrain.gpu = Some((gpu, gpu_on));
+        *cell.borrow_mut() = Some(InlineTerrain { terrain, input: in_rx, made: gen_rx, out: out_tx });
+    });
     TerrainHandle { tx, rx, pending }
+}
+
+/// The terrain of a plain wasm build, which can't start its thread: see `spawn`.
+#[cfg(target_arch = "wasm32")]
+struct InlineTerrain {
+    terrain: Terrain,
+    input: Receiver<In>,
+    made: Receiver<Made>,
+    out: Sender<Batch>,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static INLINE: std::cell::RefCell<Option<InlineTerrain>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One round of what the terrain's thread does, for a plain wasm build: called by the frame, after
+/// the world's server has had its step (see `spawn`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn step_inline() {
+    INLINE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let open = slot
+            .as_mut()
+            .is_some_and(|t| t.terrain.round(&t.input, &t.made, &t.out));
+        if !open {
+            *slot = None;
+        }
+    });
 }
 
 /// Whether the visibility fill picks what is generated (`core:client_visibility`: 0 never, 1
@@ -421,38 +460,47 @@ impl Terrain {
                 }
                 default(Duration::from_millis(5)) => {}
             }
-            let busy = web_time::Instant::now();
-            self.vis_on = visibility_on(self.gpu_on);
-            // Everything waiting, in one round.
-            while let Ok(m) = in_rx.try_recv() {
-                self.handle(m);
-            }
-            while let Ok(m) = gen_rx.try_recv() {
-                self.made(m);
-            }
-            self.insert_waiting();
-            // The client takes a few milliseconds of batches a frame: while it is behind, asking
-            // for more would only queue them up (and edits behind them).
-            if out_tx.len() < BACKLOG {
-                self.request();
-            }
-            if !(self.out.is_empty() && self.landings.is_empty())
-                && out_tx
-                    .send(Batch {
-                        resets: self.epoch,
-                        whole: std::mem::take(&mut self.whole),
-                        out: std::mem::take(&mut self.out).into_iter(),
-                        landings: std::mem::take(&mut self.landings),
-                    })
-                    .is_err()
-            {
+            if !self.round(&in_rx, &gen_rx, &out_tx) {
                 return;
             }
-            crate::diag::TERRAIN_BUSY_NS.add(busy.elapsed().as_nanos() as u64);
-            let scanning = if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
-            let left = self.generating.len() + self.waiting.len() + scanning as usize;
-            self.pending.store(left as u64, Ordering::Relaxed);
         }
+    }
+
+    /// What the terrain's thread does between its waits: everything that arrived goes in, and
+    /// what can be drawn goes out. False when nobody takes batches anymore.
+    fn round(&mut self, in_rx: &Receiver<In>, gen_rx: &Receiver<Made>, out_tx: &Sender<Batch>) -> bool {
+        let busy = web_time::Instant::now();
+        self.vis_on = visibility_on(self.gpu_on);
+        // Everything waiting, in one round.
+        while let Ok(m) = in_rx.try_recv() {
+            self.handle(m);
+        }
+        while let Ok(m) = gen_rx.try_recv() {
+            self.made(m);
+        }
+        self.insert_waiting();
+        // The client takes a few milliseconds of batches a frame: while it is behind, asking
+        // for more would only queue them up (and edits behind them).
+        if out_tx.len() < BACKLOG {
+            self.request();
+        }
+        if !(self.out.is_empty() && self.landings.is_empty())
+            && out_tx
+                .send(Batch {
+                    resets: self.epoch,
+                    whole: std::mem::take(&mut self.whole),
+                    out: std::mem::take(&mut self.out).into_iter(),
+                    landings: std::mem::take(&mut self.landings),
+                })
+                .is_err()
+        {
+            return false;
+        }
+        crate::diag::TERRAIN_BUSY_NS.add(busy.elapsed().as_nanos() as u64);
+        let scanning = if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
+        let left = self.generating.len() + self.waiting.len() + scanning as usize;
+        self.pending.store(left as u64, Ordering::Relaxed);
+        true
     }
 
     fn handle(&mut self, m: In) {

@@ -415,7 +415,7 @@ pub fn install(plan: Vec<IndexMod>, dir: PathBuf) {
                 if old.is_symlink() || (old != dest && old.exists() && !old.is_file()) {
                     return Err(format!("cannot replace {}", old.display()));
                 }
-                let temp = dir.join(format!(".{}.{}.install", m.id, std::process::id()));
+                let temp = dir.join(format!(".{}.{}.install", m.id, crate::pid()));
                 std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
                 let next = temp.join("next");
                 let backup = temp.join("previous");

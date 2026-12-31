@@ -113,9 +113,19 @@ try {
   browser.kill();
 }
 const text = logs.join('\n');
+// A panic's stack names the Rust functions by symbol: printed in full, once per panic.
+for (const message of logs.filter((m) => /panicked at/.test(m)).slice(0, 2)) {
+  const frames = message
+    .split('\n')
+    .filter((line) => /^\s+at .*\.wasm/.test(line))
+    .map((line) => line.replace(/^\s+at /, '').replace(/ \(http:\/\/127\.0\.0\.1:\d+\/pkg\//, ' ('))
+    .filter((line) => !/wbg_|__wbg|js:|\.js\b/.test(line))
+    .slice(0, 40);
+  console.log('\nPANIC STACK (Rust frames):\n  ' + frames.join('\n  '));
+}
 // The game's log lines: what the engine did, without the per-frame chatter.
 const lines = text.split('\n').filter((l) => !/hitbox|favicon|powerPreference/.test(l));
-console.log(lines.slice(0, 60).map((l) => l.slice(0, 200)).join('\n'));
+console.log(lines.slice(0, 60).map((l) => l.slice(0, 420)).join('\n'));
 const errors = lines.filter((l) => /ERROR|Validation|panicked|unreachable|exception/.test(l));
 console.log(`\n${errors.length} error lines`);
 const norm = (l) => l.replace(/^\s*[\d.]+\s+/, '').replace(/\s+/g, ' ').slice(0, 200);

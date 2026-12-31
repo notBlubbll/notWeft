@@ -698,7 +698,7 @@ mod tests {
 
     #[test]
     fn rules_go_with_their_picture() {
-        let root = std::env::temp_dir().join(format!("weft_ctm_rules_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("weft_ctm_rules_{}", crate::pid()));
         let _ = std::fs::remove_dir_all(&root);
         let put = |p: &str| {
             let p = root.join(p);

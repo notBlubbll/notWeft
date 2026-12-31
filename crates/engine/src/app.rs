@@ -977,6 +977,20 @@ impl Running {
         }
     }
 
+    /// A plain wasm build has no server thread: the frame runs the world's server, then makes
+    /// its terrain (see `ServerHandle::tick_inline`, `terrain::step_inline`).
+    #[cfg(target_arch = "wasm32")]
+    fn tick_servers(&mut self) {
+        let server = match self.opening_world.as_mut() {
+            Some(OpeningWorld::Streaming { server, .. }) => Some(server),
+            _ => self.game.as_mut().and_then(|g| g.server.as_mut()),
+        };
+        if let Some(server) = server {
+            server.tick_inline();
+        }
+        crate::client::terrain::step_inline();
+    }
+
     fn world_open_failed(&mut self, reason: String) {
         log::error!("{reason}");
         self.entering = None;
@@ -2165,6 +2179,9 @@ struct UiCallbacks {
 
 /// One frame. Returns true when the app should quit.
 fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
+    // A plain wasm build has no server thread: the frame runs the world's server.
+    #[cfg(target_arch = "wasm32")]
+    r.tick_servers();
     r.retired = None;
     let dt = (now - r.last).as_secs_f64();
     r.last = now;

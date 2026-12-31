@@ -1,4 +1,4 @@
-import init, { prepare, start, mark_settings } from './pkg/weft_web_app.js';
+import init, { prepare, start, start_world, mark_settings } from './pkg/weft_web_app.js';
 
 // `?gl=1` starts on WebGL2 even where the browser has WebGPU (to compare, or when its WebGPU fails).
 if (/[?&]gl=1(&|$)/.test(location.search)) {
@@ -68,8 +68,14 @@ play.addEventListener('click', async () => {
     showStatus('Waiting for the graphics card...');
     await prepare();
     showStatus('Starting...');
+    // `?world=<name>&seed=<n>` skips the menu and opens that world, as `weft --world` does.
+    const query = new URLSearchParams(location.search);
     try {
-      await start();
+      if (query.get('world')) {
+        await start_world(query.get('world'), query.get('seed') || '');
+      } else {
+        await start();
+      }
     } catch (e) {
       // winit's web event loop leaves Rust by throwing a JS exception to keep its handlers;
       // that is control flow, not a failure.

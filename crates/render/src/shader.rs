@@ -67,7 +67,7 @@ impl Shader {
 
         let mut push_constant_size = 0;
         let mut buffers = Vec::new();
-        for (_, var) in module.global_variables.iter() {
+        for (h, var) in module.global_variables.iter() {
             match var.space {
                 naga::AddressSpace::Immediate => {
                     push_constant_size = module.types[var.ty].inner.size(module.to_ctx());
@@ -77,9 +77,15 @@ impl Shader {
                     if b.group != 1 {
                         continue;
                     }
+                    let written = written_by_shader(&module, &info, h);
                     let kind = match var.space {
                         naga::AddressSpace::Uniform => BufferKind::Uniform,
-                        naga::AddressSpace::Storage { access } if access.contains(naga::StorageAccess::STORE) => BufferKind::StorageWrite,
+                        // Declared read-write, and written: a binding a shader only reads is
+                        // read-only, which lets another of the same buffer be written (WebGPU
+                        // writes a buffer through one binding of a pass at most).
+                        naga::AddressSpace::Storage { access } if access.contains(naga::StorageAccess::STORE) && written => {
+                            BufferKind::StorageWrite
+                        }
                         _ => BufferKind::StorageRead,
                     };
                     buffers.push((b.binding, kind));
@@ -93,8 +99,24 @@ impl Shader {
     }
 }
 
-/// The ways a shader samples a texture of the table. `textureSample` takes the level the
-/// derivatives of the place sampled ask for, as a GPU would choose it.
+/// Whether an entry point of `module` writes the storage buffer `h` (naga's analysis of the
+/// shader). Every storage buffer counts as written off wasm: the desktop backends were tried
+/// with that, and a buffer two of a pipeline's writable bindings share is only a browser's
+/// WebGPU's problem.
+fn written_by_shader(module: &naga::Module, info: &naga::valid::ModuleInfo, h: naga::Handle<naga::GlobalVariable>) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (module, info, h);
+        true
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (0..module.entry_points.len()).any(|i| info.get_entry_point(i).global_uses[h.index()].contains(naga::valid::GlobalUse::WRITE))
+    }
+}
+
+/// The ways a shader samples a texture of the table. With layers, `textureSample` takes the
+/// finest level: its own would come from derivatives, which a shader may ask for inside a branch.
 const SAMPLING: [&str; 3] = ["textureSampleLevel", "textureSampleGrad", "textureSample"];
 
 /// With textures as layers of array textures ([`crate::texture_layers`]), a shader's sampling of
@@ -186,11 +208,11 @@ fn accessors(used: [bool; 3]) -> String {
         s.push_str("        default: { return vec4<f32>(0.0); }\n    }\n}\n");
     }
     if used[2] {
+        // No derivatives: the shader may sample inside a branch on what it draws, and a
+        // browser's WebGPU rejects derivatives there (a desktop GPU takes them).
         s.push_str(
             "fn wtbl_textureSample(i: u32, s: sampler, coords: vec2<f32>) -> vec4<f32> {\n\
-             \x20   let dx = dpdx(coords);\n\
-             \x20   let dy = dpdy(coords);\n\
-             \x20   return wtbl_textureSampleLevel(i, s, coords, max(0.0, log2(max(length(dx), length(dy)))));\n\
+             \x20   return wtbl_textureSampleLevel(i, s, coords, 0.0);\n\
              }\n",
         );
     }
@@ -227,7 +249,7 @@ mod tests {
             .map(|(_, f)| f.name.clone().unwrap_or_default())
             .collect();
         assert!(names.iter().any(|n| n == "wtbl_textureSampleLevel"), "the accessors are there: {names:?}");
-        assert!(names.iter().any(|n| n == "wtbl_textureSample"), "textureSample takes its level from the derivatives");
+        assert!(names.iter().any(|n| n == "wtbl_textureSample"), "textureSample is there too: {names:?}");
         assert!(
             !module
                 .types

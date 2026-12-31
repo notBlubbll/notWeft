@@ -36,10 +36,7 @@ impl Server {
             }
             if self.backlog.len() == before {
                 // Nothing could be inserted: wait for the next cube from the workers.
-                match self
-                    .gen_rx
-                    .recv_timeout((deadline - Instant::now().min(deadline)).min(Duration::from_millis(2)))
-                {
+                match crate::recv_timeout(&self.gen_rx, (deadline - Instant::now().min(deadline)).min(Duration::from_millis(2))) {
                     Ok(g) => self.backlog.push_back(g),
                     Err(_) => continue,
                 }

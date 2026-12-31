@@ -165,7 +165,7 @@ pub(super) fn write_heights(dir: &Path, dim: u32, seed: u64, terrain: u64, tiles
 // A second client can use the same cache, or an edit can catch a job in flight.
 fn replace(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let tmp = path.with_extension(format!("{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = path.with_extension(format!("{}.{}", crate::pid(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let open = || File::create(&tmp);
     let file = open().or_else(|e| {
         if e.kind() != std::io::ErrorKind::NotFound {
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn mesh_round_trip_and_invalid_entries() {
-        let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", crate::pid(), std::thread::current().id()));
         fs::create_dir_all(&dir).unwrap();
         let key = TileKey { level: 4, x: -3, z: 8 };
         let mut entry = Entry::new(&dir, 3, 42, key, 17, 21);

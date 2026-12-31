@@ -531,7 +531,7 @@ pub fn load(
             continue;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let copy = shadow.join(format!("{}-{}", std::process::id(), lib_path.file_name().unwrap().to_string_lossy()));
+        let copy = shadow.join(format!("{}-{}", crate::pid(), lib_path.file_name().unwrap().to_string_lossy()));
         #[cfg(not(target_arch = "wasm32"))]
         let load_from = if cfg!(windows) && std::fs::copy(&lib_path, &copy).is_ok() { copy } else { lib_path.clone() };
         #[cfg(not(target_arch = "wasm32"))]
@@ -790,7 +790,7 @@ mod tests {
     /// A player's copy of a mod that also came with the game: theirs is the one, still unpacked.
     #[test]
     fn a_mod_in_two_folders_is_the_first_ones() {
-        let tmp = std::env::temp_dir().join(format!("weft-twice-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("weft-twice-{}", crate::pid()));
         let lib = libloading::library_filename("mymod");
         let mut zips = Vec::new();
         for (dir, text) in [("mine", "mine"), ("shipped", "shipped, a longer one")] {
@@ -815,7 +815,7 @@ mod tests {
     /// One zip carries a library per system, and each system finds its own in it.
     #[test]
     fn a_zip_serves_every_system() {
-        let tmp = std::env::temp_dir().join(format!("weft-pack-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("weft-pack-{}", crate::pid()));
         let dir = tmp.join("src").join("mymod");
         std::fs::create_dir_all(dir.join("assets")).unwrap();
         std::fs::write(dir.join("assets").join("a.txt"), "a").unwrap();

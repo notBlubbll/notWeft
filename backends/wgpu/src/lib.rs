@@ -904,6 +904,17 @@ impl WgpuBackend {
         // DX12 draws with a count leave `first_instance` out of `instance_index`, which every
         // world draw goes by (wgpu-hal 30 passes it only for draws without one).
         let count_draws = features.contains(F::MULTI_DRAW_INDIRECT_COUNT) && info.backend != wgpu::Backend::Dx12;
+        // The immediates of every draw where the GPU has none of its own (see
+        // `weft_render::set_software_immediates`): the compaction pass reads its from here too.
+        let immediates = weft_render::software_immediates().then(|| Immediates {
+            raw: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("immediates"),
+                size: IMMEDIATE_REGION * FRAMES as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            at: [0; FRAMES],
+        });
         let internal = Internal {
             depth: internal_pipeline(&device, "depth copy", DEPTH_COPY)?,
             depth_msaa: None,
@@ -911,10 +922,14 @@ impl WgpuBackend {
                 None
             } else {
                 let pipe = internal_pipeline(&device, "draw compaction", DRAW_COMPACTION)?;
+                // The pipeline's group 0 is only the immediates where they are a buffer.
+                let immediates = immediates
+                    .iter()
+                    .map(|i| wgpu::BindGroupEntry { binding: weft_render::IMMEDIATE_BINDING, resource: i.raw.as_entire_binding() });
                 let empty = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &pipe.get_bind_group_layout(0),
-                    entries: &[],
+                    entries: &immediates.collect::<Vec<_>>(),
                 });
                 Some((pipe, empty))
             },
@@ -947,15 +962,6 @@ impl WgpuBackend {
         });
         let views = if table < MAX_TEXTURES { vec![Some(blank.clone())] } else { Vec::new() };
         let layers = weft_render::texture_layers().then(|| Layers::new(&device, &queue));
-        let immediates = weft_render::software_immediates().then(|| Immediates {
-            raw: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("immediates"),
-                size: IMMEDIATE_REGION * FRAMES as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            at: [0; FRAMES],
-        });
         let mut backend = WgpuBackend {
             device,
             queue,
@@ -1082,13 +1088,13 @@ impl WgpuBackend {
         }
         for (id, done) in maps {
             let Some(Some(Buffer { mirror: Some(m), .. })) = self.buffers.items.get_mut(id as usize) else { continue };
-            let Some(s) = m.staging[slot]
-                .as_ref()
-                .filter(|_| done.load(Ordering::Acquire))
-            else {
-                continue;
-            };
-            if let Ok(view) = s.slice(..).get_mapped_range() {
+            let Some(s) = m.staging[slot].as_ref() else { continue };
+            // A desktop's mapping is done by now. A browser's callbacks only run between
+            // frames, so there one may still be on its way: the buffer is let go either way,
+            // or the next frame would find it mapped.
+            if done.load(Ordering::Acquire)
+                && let Ok(view) = s.slice(..).get_mapped_range()
+            {
                 let n = m.bytes.len();
                 m.bytes.copy_from_slice(&view[..n]);
             }
@@ -1247,6 +1253,28 @@ impl WgpuBackend {
             *used = self.frame_no;
             return Some(g.clone());
         }
+        // A browser's WebGPU writes a buffer through one binding of a pass at most: where a
+        // pipeline still binds one as two writable ones, the draw can't go, but the rest of the
+        // frame does.
+        #[cfg(target_arch = "wasm32")]
+        {
+            // What the writable bindings cover so far: (buffer, offset, end).
+            let mut written: Vec<(u32, u64, u64)> = Vec::new();
+            for &(binding, buffer, offset, size) in &key.1 {
+                if !p.writes.contains(&binding) {
+                    continue;
+                }
+                let end = if size == u64::MAX { u64::MAX } else { offset.saturating_add(size) };
+                if written
+                    .iter()
+                    .any(|&(b, o, e)| b == buffer && o < end && offset < e)
+                {
+                    log::warn!(target: "wgpu", "{}: a buffer is bound as two writable ones, which WebGPU can't draw: the draw is skipped", p.label);
+                    return None;
+                }
+                written.push((buffer, offset, end));
+            }
+        }
         let entries: Vec<_> = key
             .1
             .iter()
@@ -1286,6 +1314,8 @@ impl WgpuBackend {
             self.internal.scratch = Some((raw, size));
         }
         let scratch = self.internal.scratch.as_ref().unwrap().0.clone();
+        let immediates = self.immediates.as_ref().map(|i| i.raw.clone());
+        let own = compact.get_bind_group_layout(0);
         let layout = compact.get_bind_group_layout(1);
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&compact);
@@ -1301,7 +1331,28 @@ impl WgpuBackend {
                 ],
             });
             pass.set_bind_group(1, &group, &[]);
-            pass.set_immediates(0, bytes(&d.args));
+            // A browser's compute passes can't be given immediates: the buffer then (see
+            // `Immediates`).
+            if let Some(at) = self.push_immediates(bytes(&d.args)) {
+                // The pipeline's layout has no dynamic offset: a group per draw.
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &own,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: weft_render::IMMEDIATE_BINDING,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: immediates
+                                .as_ref()
+                                .expect("the immediates buffer: values were pushed to it"),
+                            offset: at as u64,
+                            size: None,
+                        }),
+                    }],
+                });
+                pass.set_bind_group(0, &group, &[]);
+            } else if immediates.is_none() {
+                pass.set_immediates(0, bytes(&d.args));
+            }
             pass.dispatch_workgroups(d.max.div_ceil(64), 1, 1);
         }
         draws.iter().map(|d| d.at).collect()
@@ -1314,6 +1365,15 @@ fn bytes(words: &[u32]) -> &[u8] {
 }
 
 fn internal_pipeline(device: &wgpu::Device, label: &str, source: &str) -> Result<wgpu::ComputePipeline, String> {
+    // Where the GPU has no immediates, they are a buffer at the table's binding, as the game's
+    // shaders have them (see `Shader::from_wgsl`).
+    let owned;
+    let source = if weft_render::software_immediates() {
+        owned = source.replace("var<immediate>", &format!("@group(0) @binding({}) var<storage, read>", weft_render::IMMEDIATE_BINDING));
+        owned.as_str()
+    } else {
+        source
+    };
     let module = wgsl(label, source).map_err(|e| e.0)?;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),

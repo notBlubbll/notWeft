@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::Instant;
+use web_time::Instant;
 
 use weft_sdk::*;
 
@@ -195,7 +195,8 @@ fn grant_where(w: &World, player: u64, met: impl Fn(&Rule) -> bool) {
     }
 }
 
-/// Toasts waiting to be shown, the first one with the moment it appeared.
+/// Toasts waiting to be shown, the first one with the moment it appeared. A browser has no
+/// standard clock: `web_time` reads the page's.
 static TOASTS: Mutex<VecDeque<(u32, Option<Instant>)>> = Mutex::new(VecDeque::new());
 
 fn client(r: &mut Registry) {

@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_game_played_in_its_own_folder_stays_there() {
-        let root = std::env::temp_dir().join(format!("weft-paths-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("weft-paths-{}", crate::pid()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("run").join("config")).unwrap();
         assert_eq!(of_install(&root), Dirs::under(&root.join("run")));

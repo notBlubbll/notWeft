@@ -283,6 +283,7 @@ name = "base"
 version = "26.12.2"
 dependencies = [
  "base_api",
+ "web-time",
  "weft_sdk",
 ]
 

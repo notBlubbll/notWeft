@@ -533,9 +533,7 @@ pub fn join(ticket: &str, settings: &Settings) -> Result<ClientConn, String> {
             }
         }
     });
-    ready_rx
-        .recv_timeout(Duration::from_secs(30))
-        .map_err(|_| "timed out".to_string())?
+    crate::recv_timeout(&ready_rx, Duration::from_secs(30)).map_err(|_| "timed out".to_string())?
 }
 
 #[cfg(test)]
@@ -561,7 +559,7 @@ mod tests {
 
     #[test]
     fn identity_is_kept_and_never_replaced() {
-        let dir = std::env::temp_dir().join(format!("weft-identity-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("weft-identity-{}", crate::pid()));
         let _ = std::fs::remove_dir_all(&dir);
         let a = super::identity(&dir).expect("a new identity");
         assert_eq!(super::identity(&dir).expect("read again").public(), a.public());

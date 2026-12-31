@@ -265,6 +265,16 @@ pub struct Server {
     forced: Vec<forced::Tickets>,
 }
 
+/// What the server's loop keeps between two ticks on a plain wasm build, which can't start the
+/// server's thread: the frame that owns the world steps it (`ServerHandle::tick_inline`).
+#[cfg(target_arch = "wasm32")]
+struct Inline {
+    server: Server,
+    console: Receiver<String>,
+    /// When the next tick is due.
+    next: Instant,
+}
+
 /// Handle the client side uses to reach a running server thread.
 pub struct ServerHandle {
     pub connect: Sender<ServerConn>,
@@ -273,6 +283,9 @@ pub struct ServerHandle {
     pub shared: Arc<Shared>,
     stop: Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The server on a plain wasm build, which has no thread to run it on.
+    #[cfg(target_arch = "wasm32")]
+    inline: Option<parking_lot::Mutex<Inline>>,
 }
 
 impl ServerHandle {
@@ -280,6 +293,44 @@ impl ServerHandle {
         let _ = self.stop.send(());
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        // What the server's thread does last, where there is none (see `spawn`).
+        #[cfg(target_arch = "wasm32")]
+        if let Some(inline) = self.inline.take() {
+            inline.into_inner().server.shutdown();
+        }
+    }
+
+    /// A step of what the server's thread does on a desktop: to be called by the frame that owns
+    /// the world, every frame. A tick happens when one is due; the frame's own pace is the wait.
+    #[cfg(target_arch = "wasm32")]
+    pub fn tick_inline(&mut self) {
+        let Some(inline) = self.inline.as_ref() else { return };
+        let Inline { server, console, next, .. } = &mut *inline.lock();
+        while let Ok(line) = console.try_recv() {
+            server.console(&line);
+        }
+        let now = Instant::now();
+        if now < *next {
+            return;
+        }
+        if server.shared.paused.load(Ordering::Relaxed) {
+            server.idle();
+        } else {
+            server.tick();
+        }
+        if server.sprint.is_some() {
+            *next = Instant::now();
+            return;
+        }
+        let step = Duration::from_secs_f64(1.0 / server.tick_rate.max(1) as f64);
+        *next += step;
+        // The rest of the tick goes to loading instead of sleeping.
+        server.load_until(next.checked_sub(Duration::from_millis(2)).unwrap_or(*next));
+        let now = Instant::now();
+        if now - *next > step * 10 {
+            // Far behind (a long frame): skip instead of fast-forwarding.
+            *next = now;
         }
     }
 
@@ -330,6 +381,7 @@ pub fn spawn(cfg: ServerConfig, storage: Option<Storage>) -> ServerHandle {
     let (console, console_rx) = unbounded::<String>();
     let shared = Arc::new(Shared::default());
     let sh = shared.clone();
+    #[cfg(not(target_arch = "wasm32"))]
     let thread = std::thread::Builder::new()
         .name("server".into())
         .spawn(move || {
@@ -366,7 +418,21 @@ pub fn spawn(cfg: ServerConfig, storage: Option<Storage>) -> ServerHandle {
             server.shutdown();
         })
         .expect("spawning server thread");
-    ServerHandle { connect, console, shared, stop, thread: Some(thread) }
+    #[cfg(not(target_arch = "wasm32"))]
+    return ServerHandle { connect, console, shared, stop, thread: Some(thread) };
+
+    // A plain wasm build can't start threads: the server is kept instead, and the frame that
+    // owns the world ticks it (`ServerHandle::tick_inline`).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = &stop_rx;
+        let inline = Some(parking_lot::Mutex::new(Inline {
+            server: Server::new(cfg, incoming, storage, sh),
+            console: console_rx,
+            next: Instant::now(),
+        }));
+        ServerHandle { connect, console, shared, stop, thread: None, inline }
+    }
 }
 
 impl Server {

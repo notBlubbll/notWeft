@@ -299,7 +299,7 @@ pub fn shown_seed(seed: u64) -> String {
 pub fn parse_seed(s: &str) -> u64 {
     let s = s.trim();
     if s.is_empty() {
-        return weft_noise::mix(now_secs() ^ (std::process::id() as u64) << 32);
+        return weft_noise::mix(now_secs() ^ (crate::pid() as u64) << 32);
     }
     s.parse::<i64>().map(|v| v as u64).unwrap_or_else(|_| {
         crate::world::mix(
@@ -1104,7 +1104,7 @@ mod tests {
 
     #[test]
     fn a_renamed_copy_is_not_its_own_folder() {
-        let dir = std::env::temp_dir().join(format!("weft-saves-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("weft-saves-{}", crate::pid()));
         let w = create(&dir, "test-thing", 1);
         assert!(in_own_folder(&w));
         let copy = dir.join("my_build");

@@ -70,6 +70,31 @@ pub fn start() -> Result<(), JsValue> {
     weft_engine::run(RENDERERS, opts).map_err(|e| JsValue::from_str(&e))
 }
 
+/// Starts the game in a world of its own, as `weft --world <name> --seed <n>` does on a desktop:
+/// skips the menu, creating the world if it is missing. A test can't click through the menus.
+#[wasm_bindgen]
+pub fn start_world(world: &str, seed: &str) -> Result<(), JsValue> {
+    console_error_panic_hook::set_once();
+    let opts = Options {
+        run_dir: "weft".into(),
+        cache_dir: "weft/cache".into(),
+        mod_dirs: vec!["mods".into()],
+        mods_off: Vec::new(),
+        gpu_debug: false,
+        world: Some(world.into()),
+        seed: seed.parse().ok(),
+        screen: None,
+        size: (0, 0),
+        dev: true,
+        automated: false,
+        no_vsync: false,
+        view: None,
+        renderer: Some("web".into()),
+    };
+    weft_engine::init_workers();
+    weft_engine::run(RENDERERS, opts).map_err(|e| JsValue::from_str(&e))
+}
+
 /// A test of what survives a reload: saves the game's settings as the game does, then adds a
 /// setting it doesn't know, which the next visit's log (config::load) reports having read.
 #[wasm_bindgen]

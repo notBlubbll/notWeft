@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn reopens_saved_regions_and_recovers_from_a_stale_or_corrupt_index() {
-        let dir = std::env::temp_dir().join(format!("weft-region-index-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("weft-region-index-{}", crate::pid()));
         let path = dir.join("r.-1.0.0.bin");
         let mut region = Region::open(&path).unwrap();
         let first = IVec3::new(-8, 0, 0);

@@ -249,7 +249,11 @@ fn asset_check(folder: &str, ns: &str, path: &str) -> Result<(), &'static str> {
 fn install_panic_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
+        // Built into the game's module (a browser build), the game's own hook was here before:
+        // its crash report, and the stack printed to the console. It runs after the log line.
+        #[cfg(target_arch = "wasm32")]
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
             let loc = info
                 .location()
                 .map(|l| format!(" at {}:{}", l.file(), l.line()))
@@ -261,6 +265,8 @@ fn install_panic_hook() {
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "panic".into());
             __log(abi::log_level::ERROR, "", format_args!("panicked{loc}: {msg}"));
+            #[cfg(target_arch = "wasm32")]
+            previous(info);
         }));
     });
 }

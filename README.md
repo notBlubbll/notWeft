@@ -1,90 +1,104 @@
-<p align="center"><img src="docs/img/banner.png" alt="Weft"></p>
+<p align="center"><img src="docs/img/banner.png" alt="notWeft"></p>
 
 <p align="center">
-  <a href="https://discord.gg/zTEekbrc7U"><img src="https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
-</p>
-
-<p align="center">
+  <a href="https://github.com/Weft-Rust/Weft"><img src="https://img.shields.io/badge/fork%20of-Weft--Rust%2FWeft-B7410E?logo=github&logoColor=white" alt="Fork of Weft-Rust/Weft"></a>
   <img src="https://img.shields.io/badge/Rust-1.95%2B-B7410E?logo=rust&logoColor=white" alt="Rust 1.95+">
-  <img src="https://img.shields.io/badge/graphics-Vulkan-A41E22?logo=vulkan&logoColor=white" alt="Vulkan">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-2A6CB0" alt="Windows, Linux, macOS and Android">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-3B2F7E" alt="MPL-2.0"></a>
+  <img src="https://img.shields.io/badge/graphics-Vulkan%20%7C%20wgpu%20%7C%20DX12%20%7C%20WebGPU%2FWebGL2-A41E22" alt="Vulkan, wgpu, DX12, WebGPU/WebGL2">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20Browser-2A6CB0" alt="Windows, Linux, macOS, Android, browser">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-3B2F7FE" alt="MPL-2.0"></a>
+  <a href="https://github.com/notBlubbll/notWeft/actions/workflows/pages.yml"><img src="https://github.com/notBlubbll/notWeft/actions/workflows/pages.yml/badge.svg" alt="Web build"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Weft-Rust/Weft/releases"><b>Download</b></a> ·
-  <a href="docs/modding.md"><b>Modding</b></a> ·
-  <a href="docs"><b>Documentation</b></a> ·
-  <a href="#project-status"><b>Project status</b></a> ·
-  <a href="#contributing"><b>Contributing</b></a>
+  <a href="https://github.com/notBlubbll/notWeft/releases"><b>Download</b></a> ·
+  <a href="https://notblubbll.github.io/notWeft/"><b>Play in the browser</b></a> ·
+  <a href="README.upstream.md"><b>Upstream's README</b></a> ·
+  <a href="docs"><b>Documentation</b></a>
 </p>
 
-Weft is a voxel sandbox engine written in Rust. The game itself is a mod, `mods/base`, built only on the public SDK: it has no private hooks into the engine, so anything it does, another mod can do or change. Weft is not a Minecraft clone and does not read Minecraft worlds; it plays like one and borrows its numbers where that makes sense.
+**notWeft** is a fork of [Weft](https://github.com/Weft-Rust/Weft), a voxel sandbox engine written in Rust by [VortexSo4](https://github.com/VortexSo4), that lets you choose the graphics API the game runs on. Upstream plays through Vulkan (with a wgpu fallback for machines without it); this fork adds two more engines you can pick by name: **`dx12`** (DirectX 12) and **`web`** (WebGPU or WebGL2 in a browser, OpenGL on a desktop), plus a browser build of the game that runs on the `web` engine and is published to GitHub Pages.
+
+The game itself is unchanged: Weft is not a Minecraft clone and does not read Minecraft worlds; it plays like one and borrows its numbers where that makes sense. Everything below "What is different" describes upstream unless stated otherwise; the full description of the game is in [README.upstream.md](README.upstream.md).
 
 > Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Weft contains no Minecraft code or assets.
 
-## Features
+## What is different from upstream
 
-- The world is made of cubic 16x16x16 chunks, so there is no limit on height or depth, and the terrain is generated on the GPU, which allows distant terrain to be drawn far past the view distance. World generation is deterministic and includes caves, several dimensions, and biomes whose colors blend into each other on the borders.
+| | Upstream (`Weft-Rust/Weft`) | This fork (`notBlubbll/notWeft`) |
+|---|---|---|
+| Render engines | `vulkan`, `wgpu` | `vulkan`, `wgpu`, **`dx12`**, **`web`** |
+| Choosing one | `--renderer`, `core:renderer` | same, with two more names in the list |
+| wgpu backend | picks DX12, Metal or Vulkan by platform, falls back silently | can be pinned to one API: `WgpuBackend::with_backends(desc, backends)` |
+| Browser | none (Vulkan only on Android) | `crates/web` builds the engine to WebAssembly on the `web` engine; `web/` is the page; `.github/workflows/pages.yml` publishes it to GitHub Pages |
 
-- Instead of random ticks, the world is split into regions that are ticked in parallel, and plants, furnaces and other timed blocks catch up on the time nobody was there for, so crops keep growing and furnaces keep smelting even while their chunks are not loaded.
+The changes are small on purpose; everything else follows upstream's `master` (see [Following upstream](#following-upstream)). The new code lives in:
 
-- Blocks can emit colored RGB light and use connected or randomized texture variants, textures can be animated or glowing, and models are made in Blockbench with keyframe animations. The look of the game can be changed with resource packs and shader packs.
+- [`backends/wgpu/src/lib.rs`](backends/wgpu/src/lib.rs) — `WgpuBackend::with_backends(desc, backends)`: the same backend on the wgpu APIs you name, tried in order, with no fallback to another. `new` uses it with the platform's own API first, as before.
+- [`backends/dx12`](backends/dx12) — `weft_dx12`: DirectX 12 only, through wgpu. If it cannot run, nothing else is tried: you asked for DX12.
+- [`backends/web`](backends/web) — `weft_web`: in a browser, WebGL2 first (it is set up synchronously, so the game can start on it), then the browser's WebGPU; on a desktop, wgpu's OpenGL path, which is what WebGL2 is.
+- [`crates/web`](crates/web) — `weft_web_app`: the game as a WebAssembly module (wasm-bindgen), the engine on the `web` engine. It mirrors [`crates/android`](crates/android).
+- [`web/`](web) — the page the module runs in (a canvas, a "Click to play" button and a status line), and [`pages.yml`](.github/workflows/pages.yml) that builds the module and deploys the page.
+- [`crates/engine`](crates/engine) — a few `#[cfg(target_arch = "wasm32")]` guards where a library has no API for a plain wasm target (tokio's sockets, mimalloc, arboard, kira's streaming sounds, libloading, iroh's socket binding, and `std::time::Instant`, which panics in a browser — the engine uses [`web-time`](https://crates.io/crates/web-time) instead, which is `std` on every other target).
 
-- As for gameplay, there are survival and creative modes, crafting and smelting, mobs with pathfinding, liquids that can be picked up with a bucket regardless of which liquid it is, machines powered by energy, and moving structures that you can stand and build on.
+## Render engines
 
-- Multiplayer works peer to peer: Open to Friends in the pause menu gives you a ticket, and a friend can join with it without any server or port forwarding.
+Pick one at start: `weft --renderer dx12`, or in Settings under the renderer choice (taken at the next start). If the chosen one cannot run on the machine, the game logs why and tries the others in turn.
 
-- Mods are native libraries behind a C ABI, packed as zip files and loaded in parallel. Content is registered through builders, behavior hooks into the game through events, interceptors and value chains, and recipes, loot and world generation are driven by tags, which is described in more detail in [Modding](#modding).
+| Engine | What it is | Status here |
+|---|---|---|
+| `vulkan` | Upstream's own backend (ash), the default | unchanged |
+| `wgpu` | wgpu 30: DX12 on Windows, Metal on macOS, Vulkan elsewhere | unchanged, plus `with_backends` |
+| `dx12` | wgpu pinned to DirectX 12 | **runs**: on the test machine (Windows, GeForce GTX 1080) the game started on `wgpu dx12` and rendered a world at about 56 fps in a 45 s run, with no renderer errors |
+| `web` | WebGL2 / WebGPU in a browser; OpenGL (wgpu's GL backend) on a desktop | **desktop**: on the test machine wgpu's OpenGL path reported neither bindless-texture feature the game needs, so the game fell back to Vulkan as designed — whether it runs depends on the GL driver. **browser**: the WebAssembly build compiles for `wasm32-unknown-unknown`; see [Play in the browser](#play-in-the-browser) for what is and is not verified |
 
-- For development, textures, translations, shaders and UI can be reloaded in game, and there are debug overlays, a recipe viewer, and crash reports that name the mod which was running at the moment of the crash.
+The game needs two GPU features that not every backend has: a bindless table of 65 536 textures and per-draw immediates. The `web` engine reports exactly which one is missing when it cannot start.
 
-## Download
-
-Get the latest build for your system from [Releases](https://github.com/Weft-Rust/Weft/releases), unpack it and run `weft`. You need a GPU with Vulkan; on macOS it comes with the game (Apple Silicon, macOS 12 or newer). Windows is the main tested platform; Linux and macOS are reported to work well too. On an Android phone install the APK: touch controls, and settings scaled for a phone's GPU. The release notes have the steps for each system.
-
-## Build from source
+## Build and run
 
 Requires Rust 1.95 or newer.
 
 ```sh
-git clone https://github.com/Weft-Rust/Weft.git
-cd Weft
-cargo run --release
+git clone https://github.com/notBlubbll/notWeft.git
+cd notWeft
+cargo run --release --workspace          # the game and every mod
+cargo run --release -- --renderer dx12   # DirectX 12
+cargo run --release -- --renderer web    # OpenGL (what the browser build uses)
 ```
 
-Run it from the repository root. Release builds pack each mod in `mods/` into `run/mods/` on start; settings, saves and logs go to `run/`. `cargo run --release -- dist <dir>` makes a standalone build to share, and `help` lists the other commands and options.
+Run it from the repository root. Release builds pack each mod in `mods/` into `run/mods/` on start; settings, saves and logs go to `run/`. The build, the run folders and the other commands (`dist`, `server`, `pack-mod`, `--mod-abi`, …) are the same as upstream's; see [README.upstream.md](README.upstream.md#build-from-source) and `weft help`.
 
-A game from a release writes nothing next to itself, so it can live in a read-only folder and be replaced by an update:
+To use only one engine when it is available, pick it in the game's settings (`core:renderer`), which offers `vulkan`, `wgpu`, `dx12` and `web`.
 
-| | Saves, mods, packs, logs | Settings | Cache |
-|---|---|---|---|
-| Linux | `$XDG_DATA_HOME/weft` (`~/.local/share/weft`) | `$XDG_CONFIG_HOME/weft` (`~/.config/weft`) | `$XDG_CACHE_HOME/weft` (`~/.cache/weft`) |
-| Windows | `%APPDATA%\Weft` | `%APPDATA%\Weft\config` | `%LOCALAPPDATA%\Weft` |
-| macOS | `~/Library/Application Support/Weft` | `.../Weft/config` | `~/Library/Caches/Weft` |
-| Android | `Android/data/org.weft.game/files` | `.../files/config` | the app's private cache |
+## Play in the browser
 
-A game that already has a `run/config` folder next to it keeps everything in `run/`, as older versions did; make that folder to keep a copy portable. `--run-dir <dir>` puts everything in one folder of your choice.
+The browser build runs at **https://notblubbll.github.io/notWeft/** — the engine's menus on the `web` engine.
 
+How it is built: GitHub Actions ([`pages.yml`](.github/workflows/pages.yml)) builds `weft_web_app` for `wasm32-unknown-unknown`, runs `wasm-bindgen` on it and publishes [`web/`](web) to GitHub Pages. This happens on every push to `master` that touches the engine, a backend or the page, or by hand from the Actions tab.
 
-## Modding
+To build it yourself:
 
-Copy [`examples/examplemod`](examples/examplemod): every kind of registration is there as a commented example. Then read the [modding cheat sheet](docs/modding.md); the guides for worldgen, machines, models, UI, tooltips, textures, CTM, resource packs and shaders are in [`docs/`](docs). [`mods/base`](mods/base) is the game itself and [`mods/testmod`](mods/testmod) shows a mod extending and replacing it without engine changes.
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown -p weft_web_app
+wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/weft_web_app.wasm
+python -m http.server -d web          # then open http://localhost:8000 and click Play
+```
 
-## Project status
+`wasm-bindgen` must be the version in [`Cargo.lock`](Cargo.lock) (0.2.129 today): `cargo install wasm-bindgen-cli --version 0.2.129`.
 
-Early. The mod interface and the save format can still change between versions. A mod built against another engine version refuses to load and asks to be rebuilt rather than crashing.
+What works and what does not in a browser today:
 
-## Running a server
+- **Works**: the window, input, the renderer (WebGL2, or WebGPU where the browser has it), the engine's menus. The module compiles for the browser target and the engine runs there; see the status table above for what was checked on a real browser.
+- **Does not work yet**: mods are native libraries the engine loads at run time, and a browser cannot load libraries, so the game mod `base` is not in the browser build yet — there are the engine's menus, no world. Saves and settings have no disk to go to, so nothing is kept between visits. Sound, the clipboard and direct connections to an address (`host:port`) need a desktop; peer-to-peer tickets go through iroh's relay. The build is single-threaded (plain `wasm32-unknown-unknown`, no shared memory): it works in every browser, but the engine's worker threads do not run there.
 
-`weft server --world myworld --port 27182` runs a world with no window and no GPU. Forward the port, TCP and UDP, and players join with `host:port` in the Multiplayer screen, or with the ticket it logs. It keeps what a game keeps in the same folders as above, or in `--run-dir`.
+Bringing the game mod into the browser build (built in instead of loaded) is the next step.
 
-Type `stop` to save and leave, `list`, `say <text>`, `op <player> [level]` or `deop <player>`. Nobody can use commands until you `op` them. To limit who may join, list their keys one a line in `config/whitelist.txt`: anyone refused is logged with the line to add.
+To publish to your own GitHub Pages: fork the repo, open Settings → Pages and set the source to **GitHub Actions**, then push to `master` (or run "Web build (GitHub Pages)" from the Actions tab).
 
-## Contributing
+## Following upstream
 
-Issues and pull requests are welcome, for the engine, mods, textures or docs. Read the [AI policy](AI_POLICY.md) before opening a pull request, it applies to everyone and the template asks for it.
+This fork tracks upstream's `master` and is merged from it regularly. Upstream's own README is kept as [README.upstream.md](README.upstream.md) (it was renamed, not changed, so links inside it still work); when merging upstream, its changes to `README.md` belong there, and this file stays the fork's. The fork's changes are confined to the files listed under [What is different](#what-is-different-from-upstream) plus a few lines in `crates/app` and `crates/engine/src/config.rs` that register the two new names, so conflicts are rare.
 
-## License - [MPL-2.0](LICENSE)
+## License — [MPL-2.0](LICENSE)
 
-Made by [VortexSo4](https://github.com/VortexSo4).
+Weft is made by [VortexSo4](https://github.com/VortexSo4) and its contributors under the Mozilla Public License 2.0; this fork keeps the license. The fork's changes were made with the help of AI coding agents (OpenCode) and were run on the test machine described above; where this README says something was not verified, it was not.

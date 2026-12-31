@@ -93,7 +93,7 @@ Two tools are in [`web/`](web): `gputest.html` clears a WebGPU canvas to red (op
 node web/headless.mjs "http://localhost:8000/?auto=1" menu.png 45     # CHROME=<path> for another Chrome
 ```
 
-`?auto=1` starts the game without a click (a click asks for pointer lock, which a script can't), `?gl=1` starts on WebGL2 even where the browser has WebGPU, and `?world=name&seed=n` opens a world directly, as `weft --world` does on a desktop.
+`?auto=1` starts the game without a click (a click asks for pointer lock, which a script can't), `?gl=1` starts on WebGL2 even where the browser has WebGPU, and `?world=name&seed=n` opens a world directly, as `weft --world` does on a desktop. On a machine with several keyboard layouts a browser may name a key from a layout other than the one you type with (a `:` typed as `Ü`): `?keys=us` or `?keys=de` makes the page name each key from its position on a US or German keyboard instead.
 
 What works and what does not in a browser today:
 

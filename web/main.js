@@ -24,6 +24,60 @@ function gameCanvas() {
   return host.querySelector('canvas') || document.querySelector('canvas');
 }
 
+// Typing by the key's position. A browser names each key from its own idea of the keyboard
+// layout, which can differ from the one the window types with on a machine with several layouts:
+// a key then comes out as another character (`:` as `Ü`). With `?keys=us` or `?keys=de` the page
+// names each key itself, from where it is on the keyboard, and the game gets that character.
+// Each entry is [as typed, with Shift].
+const KEY_POSITIONS = {
+  us: {
+    Backquote: '`~', Digit1: '1!', Digit2: '2@', Digit3: '3#', Digit4: '4$', Digit5: '5%', Digit6: '6^',
+    Digit7: '7&', Digit8: '8*', Digit9: '9(', Digit0: '0)', Minus: '-_', Equal: '=+',
+    BracketLeft: '[{', BracketRight: ']}', Backslash: '\\|', IntlBackslash: '\\|', Semicolon: ';:',
+    Quote: '\'"', Comma: ',<', Period: '.>', Slash: '/?',
+  },
+  de: {
+    Backquote: '^°', Digit1: '1!', Digit2: '2"', Digit3: '3§', Digit4: '4$', Digit5: '5%', Digit6: '6&',
+    Digit7: '7/', Digit8: '8(', Digit9: '9)', Digit0: '0=', Minus: 'ß?', Equal: '´`',
+    BracketLeft: 'üÜ', BracketRight: '+*', Backslash: '#\'', IntlBackslash: '<>', Semicolon: 'öÖ',
+    Quote: 'äÄ', Comma: ',;', Period: '.:', Slash: '-_',
+  },
+};
+
+// The character of the key `event` pressed, typed on a `layout` keyboard; `undefined` for a key
+// the game names itself (Enter, Tab, the arrow keys, the numeric pad).
+function characterAt(layout, event) {
+  const letter = /^Key([A-Z])$/.exec(event.code);
+  const pair = letter ? null : KEY_POSITIONS[layout][event.code];
+  if (!letter && !pair) return undefined;
+  // German keyboards have Z where others have Y.
+  const lower = letter ? (layout === 'de' ? { Y: 'z', Z: 'y' }[letter[1]] || letter[1] : letter[1]).toLowerCase() : pair[0];
+  return event.shiftKey && !event.ctrlKey ? (letter ? lower.toUpperCase() : pair[1]) : lower;
+}
+
+function typeByKeyPosition(layout) {
+  document.addEventListener('keydown', (event) => {
+    // Its own corrections (marked), combinations with Alt (AltGr), Ctrl and Meta, and text being
+    // composed go to the game as they are.
+    if (event.weftTyped || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+    const text = characterAt(layout, event);
+    const canvas = text !== undefined && text !== event.key ? gameCanvas() : null;
+    if (!canvas) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const again = new KeyboardEvent('keydown', {
+      key: text, code: event.code, location: event.location, repeat: event.repeat,
+      shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey,
+      bubbles: true, cancelable: true,
+    });
+    again.weftTyped = true;
+    canvas.dispatchEvent(again);
+  }, true);
+}
+
+const keyLayout = new URLSearchParams(location.search).get('keys');
+if (KEY_POSITIONS[keyLayout]) typeByKeyPosition(keyLayout);
+
 // Browsers grant the pointer lock to a page that holds it already or is inside a click; the game
 // asks for it when it is played, from its own frame, which is neither. So the page takes the lock
 // once, to be granted it later, and gives it straight back so the menu keeps its cursor.

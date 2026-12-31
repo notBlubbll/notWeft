@@ -11,6 +11,8 @@ html, body {
 #game {
   position: fixed;
   inset: 0;
+  /* The game's canvas is put beside this, not in it: a fixed layer would take its clicks. */
+  pointer-events: none;
 }
 
 #game canvas,

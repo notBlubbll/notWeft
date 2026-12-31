@@ -31,9 +31,12 @@ function focusCanvas() {
   canvas.focus();
   if (canvas.requestPointerLock) {
     try {
-      canvas.requestPointerLock();
+      const pending = canvas.requestPointerLock();
+      // Browsers that return a promise refuse the lock once the click's gesture has run out,
+      // which it has by the time the game has started: the next click on the canvas asks again.
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
     } catch (_) {
-      // Pointer lock needs a gesture; the canvas click below asks again.
+      // Older browsers throw instead.
     }
   }
 }

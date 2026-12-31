@@ -106,3 +106,11 @@ pub fn mark_settings() -> Result<(), JsValue> {
     text.push_str("zzz_marker = kept\n");
     weft_engine::files::write(&path, text.as_bytes()).map_err(|e| JsValue::from_str(&e.to_string()))
 }
+
+/// The text the page read from the system's clipboard for the paste it hands on: a page may read
+/// it only during a gesture, and asynchronously, while the game asks for its clipboard as a key
+/// is pressed. Call it before the page passes that key on (Ctrl+V in a text field).
+#[wasm_bindgen]
+pub fn paste(text: &str) {
+    weft_engine::clipboard::from_page(text);
+}

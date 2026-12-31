@@ -72,6 +72,11 @@ try {
   });
   await send('Runtime.enable');
   await send('Page.enable');
+  // `PERMS=1`: the clipboard's leave, which a page needs to read it headlessly.
+  if (process.env.PERMS) {
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    await send('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
+  }
   await send('Page.navigate', { url });
   // `CLICK=x,y` (after `CLICKS=seconds` from the start) clicks there, as a person would.
   const click = process.env.CLICK && process.env.CLICK.split(',').map(Number);

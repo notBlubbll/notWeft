@@ -1,4 +1,4 @@
-import init, { prepare, start, start_world, mark_settings } from './pkg/weft_web_app.js';
+import init, { prepare, start, start_world, mark_settings, paste } from './pkg/weft_web_app.js';
 
 // `?gl=1` starts on WebGL2 even where the browser has WebGPU (to compare, or when its WebGPU fails).
 if (/[?&]gl=1(&|$)/.test(location.search)) {
@@ -55,12 +55,49 @@ function characterAt(layout, event) {
   return event.shiftKey && !event.ctrlKey ? (letter ? lower.toUpperCase() : pair[1]) : lower;
 }
 
-function typeByKeyPosition(layout) {
+// The layout the browser names keys by, where it has a map of it (Chrome's `navigator.keyboard`):
+// `us`, `de`, or `null` for one the page has no table for.
+async function browserKeyLayout() {
+  try {
+    const map = navigator.keyboard ? await navigator.keyboard.getLayoutMap() : null;
+    if (!map || typeof map.get !== 'function') return null;
+    const label = (code) => (map.get(code) || '').toLowerCase();
+    if (label('BracketLeft') === 'ü') return { map, layout: 'de' };
+    if (label('Semicolon') === ';' && label('BracketLeft') === '[') return { map, layout: 'us' };
+    return { map, layout: null };
+  } catch (_) {
+    // No map in this browser: its characters are the page's only source.
+    return null;
+  }
+}
+
+// The keyboard the window itself seems to type with, once the browser's characters proved to
+// come from another layout: a German-language browser a German keyboard, otherwise the other
+// one from the browser's map, an English-language one a US keyboard.
+function windowKeyLayout(language, browser) {
+  if (language.startsWith('de')) return 'de';
+  if (browser && browser.layout) return browser.layout === 'de' ? 'us' : 'de';
+  return language.startsWith('en') ? 'us' : null;
+}
+
+// `forced`: a layout the page was opened with (`?keys=us`), always typed by. Otherwise the page
+// watches the keys as they are typed: an unshifted character key whose character isn't the one
+// the browser's own layout gives its position means the browser names keys from a layout the
+// window doesn't type with, and from then on the page names them itself.
+function typeByKeyPosition(forced) {
+  const language = (navigator.language || '').toLowerCase();
+  let browser; // undefined until known, null where there is no map
+  let wrong = false;
   document.addEventListener('keydown', (event) => {
     // Its own corrections (marked), combinations with Alt (AltGr), Ctrl and Meta, and text being
     // composed go to the game as they are.
     if (event.weftTyped || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
-    const text = characterAt(layout, event);
+    if (!forced && !wrong && browser && browser.map && !event.shiftKey && event.key.length === 1) {
+      const label = browser.map.get(event.code);
+      if (label && label.length === 1 && label.toLowerCase() !== event.key.toLowerCase()) wrong = true;
+    }
+    const layout = forced || (wrong && windowKeyLayout(language, browser));
+    const text = layout ? characterAt(layout, event) : undefined;
     const canvas = text !== undefined && text !== event.key ? gameCanvas() : null;
     if (!canvas) return;
     event.preventDefault();
@@ -73,10 +110,44 @@ function typeByKeyPosition(layout) {
     again.weftTyped = true;
     canvas.dispatchEvent(again);
   }, true);
+  browserKeyLayout().then((b) => { browser = b; }, () => { browser = null; });
 }
 
-const keyLayout = new URLSearchParams(location.search).get('keys');
-if (KEY_POSITIONS[keyLayout]) typeByKeyPosition(keyLayout);
+const forcedKeys = new URLSearchParams(location.search).get('keys');
+typeByKeyPosition(KEY_POSITIONS[forcedKeys] ? forcedKeys : null);
+
+// Pasting: a page reads the system's clipboard only during a gesture, and asynchronously, while
+// the game asks for its clipboard as Ctrl+V reaches it. So Ctrl+V is held back, the clipboard is
+// read and given to the game, and the key passed on. Where the browser can't read it (no
+// permission, no API), the game pastes what was copied in it.
+document.addEventListener('keydown', (event) => {
+  if (event.weftTyped || !event.ctrlKey || event.altKey || event.metaKey) return;
+  const canvas = gameCanvas();
+  if (!canvas || event.target !== canvas) return;
+  if (event.code !== 'KeyV' && (event.key || '').toLowerCase() !== 'v') return;
+  event.stopPropagation();
+  const on = () => {
+    const next = new KeyboardEvent('keydown', {
+      key: event.key, code: event.code, location: event.location, repeat: event.repeat,
+      ctrlKey: true, shiftKey: event.shiftKey, altKey: event.altKey, metaKey: event.metaKey,
+      bubbles: true, cancelable: true,
+    });
+    next.weftTyped = true;
+    canvas.dispatchEvent(next);
+  };
+  const read = navigator.clipboard && navigator.clipboard.readText;
+  if (!read || !window.weft) return on();
+  navigator.clipboard.readText().then((text) => {
+    if (text) window.weft.paste(text);
+    on();
+  }, on);
+}, true);
+
+// What the game copied in a text field goes to the system's clipboard too.
+window.addEventListener('weft-copy', (event) => {
+  const write = navigator.clipboard && navigator.clipboard.writeText;
+  if (write && typeof event.detail === 'string') navigator.clipboard.writeText(event.detail).catch(() => {});
+});
 
 // Browsers grant the pointer lock to a page that holds it already or is inside a click; the game
 // asks for it when it is played, from its own frame, which is neither. So the page takes the lock
@@ -117,8 +188,9 @@ play.addEventListener('click', async () => {
   showStatus('Loading...');
   try {
     await init({ module_or_path: './pkg/weft_web_app_bg.wasm' });
-    // For tests from the page's console.
-    window.weft = { mark_settings };
+    // For tests from the page's console, and the page's own paste: the text it read from the
+    // clipboard goes to the game through `paste` before the key is passed on.
+    window.weft = { mark_settings, paste };
     showStatus('Waiting for the graphics card...');
     await prepare();
     showStatus('Starting...');

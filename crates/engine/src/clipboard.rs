@@ -32,20 +32,40 @@ mod system {
     }
 }
 
-/// A browser's clipboard is the page's to give (a paste needs a gesture), so none is read here.
+/// A browser's clipboard is the page's to read and write (both take a gesture the game's own
+/// code is not in): the game keeps what it copied, the page fills it in ahead of a paste (see
+/// `from_page`), and is told of every copy.
 #[cfg(all(not(target_os = "android"), target_arch = "wasm32"))]
-pub use none::{get, set};
+pub use page::{from_page, get, set};
 
 #[cfg(all(not(target_os = "android"), target_arch = "wasm32"))]
-mod none {
-    /// Nothing to paste.
-    pub fn get() -> Option<String> {
-        None
+mod page {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// What the game copied last, or the page read for its next paste.
+        static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
     }
 
-    /// Copied nowhere.
-    pub fn set(_text: &str) -> bool {
-        false
+    pub fn get() -> Option<String> {
+        CLIPBOARD.with(|c| (!c.borrow().is_empty()).then(|| c.borrow().clone()))
+    }
+
+    /// Kept for the game's own pastes, and told to the page, which puts it where it was copied
+    /// from: a `weft-copy` event on its window, with the text as the detail.
+    pub fn set(text: &str) -> bool {
+        CLIPBOARD.with(|c| c.replace(text.to_string()));
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(&web_sys::wasm_bindgen::JsValue::from_str(text));
+        if let (Ok(event), Some(window)) = (web_sys::CustomEvent::new_with_event_init_dict("weft-copy", &init), web_sys::window()) {
+            let _ = window.dispatch_event(&event);
+        }
+        true
+    }
+
+    /// What the page read from the system's clipboard, for the paste it hands on next.
+    pub fn from_page(text: &str) {
+        CLIPBOARD.with(|c| c.replace(text.to_string()));
     }
 }
 

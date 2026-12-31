@@ -43,7 +43,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net"] }
 
 # The log goes to the browser's console there (log.rs).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["console", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["console", "Storage", "Window", "Event", "EventTarget", "CustomEvent", "CustomEventInit"] }
 
 [build-dependencies]
 syn = { version = "2", features = ["full"] }

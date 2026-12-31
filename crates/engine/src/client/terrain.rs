@@ -335,7 +335,7 @@ struct Terrain {
     /// How far the scan for the rest of the columns got, after `cursor` for their ground.
     rest_cursor: usize,
     /// When the view last moved.
-    moved: std::time::Instant,
+    moved: web_time::Instant,
     generating: FxHashSet<IVec3>,
     /// Generated, waiting for the cube above (sky light comes from it); whether its light from
     /// the worker still holds (an edit that came meanwhile changed its blocks).
@@ -357,7 +357,7 @@ struct Terrain {
     held: FxHashSet<IVec3>,
     /// What the fill wants, farthest first, and when it was gathered.
     wanted: Vec<IVec3>,
-    wanted_at: Option<std::time::Instant>,
+    wanted_at: Option<web_time::Instant>,
     /// `visibility_on()` for this round.
     vis_on: bool,
     /// The GPU made the last cubes asked for.
@@ -386,7 +386,7 @@ impl Terrain {
             bands: FxHashMap::default(),
             ground_done: FxHashSet::default(),
             rest_cursor: 0,
-            moved: std::time::Instant::now(),
+            moved: web_time::Instant::now(),
             generating: FxHashSet::default(),
             waiting: FxHashMap::default(),
             gen_tx,
@@ -421,7 +421,7 @@ impl Terrain {
                 }
                 default(Duration::from_millis(5)) => {}
             }
-            let busy = std::time::Instant::now();
+            let busy = web_time::Instant::now();
             self.vis_on = visibility_on(self.gpu_on);
             // Everything waiting, in one round.
             while let Ok(m) = in_rx.try_recv() {
@@ -539,7 +539,7 @@ impl Terrain {
                 self.emit_all(dirty);
             }
             In::Relight { center, reach } => {
-                let start = std::time::Instant::now();
+                let start = web_time::Instant::now();
                 let set: Vec<IVec3> = self
                     .cubes
                     .keys()
@@ -590,7 +590,7 @@ impl Terrain {
         (self.view, self.lo, self.hi) = (view, lo, hi);
         self.cursor = 0;
         self.rest_cursor = 0;
-        self.moved = std::time::Instant::now();
+        self.moved = web_time::Instant::now();
         // What left the view goes (a cube more around it, against flicker at the edge). A step
         // sideways only loses columns on the side left behind: a look at the columns that were
         // kept, not at every cube, which is more than a million at the longest view.
@@ -771,7 +771,7 @@ impl Terrain {
             .wanted_at
             .is_none_or(|t| t.elapsed() > Duration::from_millis(20));
         if (!arrived.is_empty() || !left.is_empty() || self.wanted.is_empty() || !edited.is_empty()) && stale {
-            self.wanted_at = Some(std::time::Instant::now());
+            self.wanted_at = Some(web_time::Instant::now());
             let mut list: Vec<IVec3> = self
                 .vis
                 .waiting

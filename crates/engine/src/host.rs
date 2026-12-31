@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::{DVec3, IVec3};
 use weft_abi::{self as abi, Callback, Host, ItemStack, ModId, Str, entry_kind as ek};

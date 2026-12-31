@@ -1,6 +1,7 @@
 use crate::world::placement::CellLayout;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use glam::{DVec3, IVec2, IVec3};
@@ -1110,7 +1111,7 @@ impl ClientWorld {
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
             pool.spawn(move || {
-                let t = std::time::Instant::now();
+                let t = web_time::Instant::now();
                 // Faces belong to the blocks they are on: air has none, whatever is around it.
                 let empty = around[13]
                     .as_ref()

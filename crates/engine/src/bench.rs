@@ -1,6 +1,7 @@
 //! Frame, GPU and server statistics over a time window (`client_op::BENCH`), logged as one line.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// CPU parts of a frame, in the order `Running::prof` records them.
 pub const CPU_PARTS: [&str; 5] = ["update", "ui", "acquire", "record", "submit"];

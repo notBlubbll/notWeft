@@ -45,7 +45,8 @@ pub mod visibility;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use glam::{DVec3, IVec3};
@@ -356,7 +357,7 @@ pub fn spawn(cfg: ServerConfig, storage: Option<Storage>) -> ServerHandle {
                 server.load_until(next.checked_sub(Duration::from_millis(2)).unwrap_or(next));
                 let now = Instant::now();
                 if next > now {
-                    std::thread::sleep(next - now);
+                    crate::sleep(next - now);
                 } else if now - next > step * 10 {
                     // Far behind (debugger, huge load): skip instead of fast-forwarding.
                     next = now;

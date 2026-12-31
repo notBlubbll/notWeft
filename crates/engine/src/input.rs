@@ -3,7 +3,8 @@
 //! bindings, each a key held, switched on and off, or tapped twice (`Trigger`); `held` and
 //! `pressed` answer for all of them, so no caller knows which.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use glam::Vec2;
 use rustc_hash::{FxHashMap, FxHashSet};

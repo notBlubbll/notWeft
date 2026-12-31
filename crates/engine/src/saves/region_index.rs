@@ -2,7 +2,8 @@ use std::fs::{self, File, Metadata};
 use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
+use web_time::Instant;
 
 use glam::IVec3;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};

@@ -9,7 +9,8 @@
 //! by holding (a bow, food).
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use glam::Vec2;
 use weft_abi::hud_anchor as a;

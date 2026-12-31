@@ -964,7 +964,7 @@ pub struct Controls {
     modifier: Option<Key>,
     /// The key pressed while waiting, kept for a moment: pressed again in time it binds a double
     /// tap.
-    first: Option<(crate::input::Chord, std::time::Instant)>,
+    first: Option<(crate::input::Chord, web_time::Instant)>,
 }
 
 impl Controls {
@@ -1029,7 +1029,7 @@ impl Screen for Controls {
                 self.bind(ctx, crate::input::Chord { with: Some(first.key), ..chord }, false)
             }
             Some((first, _)) => self.bind(ctx, first, false),
-            None => self.first = Some((chord, std::time::Instant::now())),
+            None => self.first = Some((chord, web_time::Instant::now())),
         }
         true
     }

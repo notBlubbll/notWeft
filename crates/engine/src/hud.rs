@@ -415,7 +415,7 @@ impl Hud {
                 }
             }
         }
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let chat_client = client.filter(|_| !chat_open);
         let chat_visible = chat_client.map_or(0, |client| {
             client
@@ -1194,10 +1194,10 @@ const SYSTEM: &[DebugLine] = &[
 /// Milliseconds per server tick and calls per tick for each mod, averaged over the last second.
 fn mod_profile() -> String {
     use std::sync::Mutex;
-    static LAST: Mutex<Option<(std::time::Instant, String, crate::diag::ModWindow)>> = Mutex::new(None);
+    static LAST: Mutex<Option<(web_time::Instant, String, crate::diag::ModWindow)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
     let (at, text, window) =
-        last.get_or_insert_with(|| (std::time::Instant::now() - std::time::Duration::from_secs(2), String::new(), Default::default()));
+        last.get_or_insert_with(|| (web_time::Instant::now() - std::time::Duration::from_secs(2), String::new(), Default::default()));
     if at.elapsed().as_secs_f32() < 1.0 {
         return text.clone();
     }
@@ -1211,7 +1211,7 @@ fn mod_profile() -> String {
         "
 ",
     );
-    *at = std::time::Instant::now();
+    *at = web_time::Instant::now();
     text.clone()
 }
 

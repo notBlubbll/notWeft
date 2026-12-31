@@ -1,4 +1,4 @@
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::{DVec3, Vec3};
 use weft_abi::entry_kind;

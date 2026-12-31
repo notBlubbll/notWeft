@@ -592,7 +592,7 @@ fn unpack(w: &[u32]) -> (Vec<u32>, [u16; 256]) {
 }
 
 fn finish(job: Job, (blocks, biomes): (Vec<u32>, [u16; 256]), cols: Arc<[TerrainColumn; 256]>) {
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let c = content();
     let mut cube = crate::server::dim::finish_generated(c, job.dim, job.seed, job.pos, blocks, biomes, Some(cols), false);
     GPU_CUBES.fetch_add(1, Ordering::Relaxed);

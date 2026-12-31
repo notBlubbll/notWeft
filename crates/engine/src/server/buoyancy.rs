@@ -1033,7 +1033,7 @@ impl Dim {
         let gravity = c.dims[self.id as usize].gravity as f64;
         let trace = crate::log::on(crate::log::Channel::Physics, log::Level::Debug);
         let trace_contacts = crate::log::on(crate::log::Channel::Physics, log::Level::Trace);
-        let water_started = trace.then(std::time::Instant::now);
+        let water_started = trace.then(web_time::Instant::now);
         let mut wet = 0.0;
         let mut moment = DVec3::ZERO;
         for part in parts {
@@ -1102,7 +1102,7 @@ impl Dim {
         let max_spin = (turn_travel * 4.0 / (radius * TICK)).min(2.5);
         let spin = (spin * (-TICK * (0.1 + drive_contact * 2.8)).exp()).clamp_length_max(max_spin);
         let at = |center, rotation| center - rotation * (mass.center - DVec3::splat(0.5)) - DVec3::Y * 0.5;
-        let started = trace.then(std::time::Instant::now);
+        let started = trace.then(web_time::Instant::now);
         let probes = std::cell::Cell::new(0);
         let envelope = old.box_to_world(bounds);
         let margin = DVec3::splat((vel.length() * TICK + radius * max_spin * TICK).max(0.5));

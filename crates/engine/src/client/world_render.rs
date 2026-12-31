@@ -1100,7 +1100,7 @@ impl WorldRenderer {
             return;
         }
         self.sorted_from = Some(at);
-        let began = std::time::Instant::now();
+        let began = web_time::Instant::now();
         let mut redone: Vec<_> = self
             .sorted
             .iter_mut()

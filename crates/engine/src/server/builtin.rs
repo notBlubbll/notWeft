@@ -645,7 +645,7 @@ fn tick(s: &mut Server, x: &Ctx) -> Vec<Msg> {
     }
     if a.get("sprint").is_some() {
         let n = a.int("ticks").unwrap_or(1).clamp(1, 1 << 24) as u32;
-        s.sprint = Some((n, n, std::time::Instant::now()));
+        s.sprint = Some((n, n, web_time::Instant::now()));
         return say("tick.sprinting", vec![int(n)]);
     }
     say(if s.frozen { "tick.query_frozen" } else { "tick.rate" }, vec![int(s.tick_rate)])

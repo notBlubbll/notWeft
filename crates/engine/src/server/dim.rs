@@ -2,7 +2,8 @@ use crate::world::placement::{CellLayout, Part};
 use std::cmp::Reverse;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::tag_bits::damage as df;
 use crate::tag_bits::entity as ef;

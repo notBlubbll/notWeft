@@ -175,7 +175,7 @@ pub struct EntityRenderer {
     /// Actions asked for with no clip on a model, once said so.
     warned_actions: rustc_hash::FxHashSet<(u32, String)>,
     /// When the last frame was, and from where.
-    last_draw: std::time::Instant,
+    last_draw: web_time::Instant,
     last_cam: DVec3,
     icon_views: Vec<BufferId>,
     icon_sheets: Vec<IconSheet>,
@@ -284,7 +284,7 @@ impl EntityRenderer {
             show_avatars: true,
             fades: FxHashMap::default(),
             warned_actions: Default::default(),
-            last_draw: std::time::Instant::now(),
+            last_draw: web_time::Instant::now(),
             last_cam: DVec3::ZERO,
             icon_views,
             icon_sheets: Vec::new(),
@@ -1508,7 +1508,7 @@ impl EntityRenderer {
         instances.clear();
         let rel = |p: DVec3| (p - cam.pos).as_vec3();
         let shade = |p: DVec3| light(p.floor().as_ivec3());
-        let dt = std::mem::replace(&mut self.last_draw, std::time::Instant::now())
+        let dt = std::mem::replace(&mut self.last_draw, web_time::Instant::now())
             .elapsed()
             .as_secs_f32();
         let moved = (cam.pos - std::mem::replace(&mut self.last_cam, cam.pos)).as_vec3();

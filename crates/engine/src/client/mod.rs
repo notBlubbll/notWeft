@@ -26,7 +26,7 @@ pub mod wires;
 pub mod world;
 pub mod world_render;
 
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::gpu_layout::Scene;
 use glam::{DVec3, IVec3, Vec2, Vec3};
@@ -3006,7 +3006,7 @@ impl Client {
     }
 
     fn biome_distances(&self, pos: DVec3) -> Vec<(u32, f32)> {
-        type Cache = Option<(IVec3, std::time::Instant, Vec<(u32, f32)>)>;
+        type Cache = Option<(IVec3, web_time::Instant, Vec<(u32, f32)>)>;
         thread_local!(static CACHE: std::cell::RefCell<Cache> = const { std::cell::RefCell::new(None) });
         let at = pos.floor().as_ivec3();
         CACHE.with_borrow_mut(|cache| {
@@ -3017,7 +3017,7 @@ impl Client {
                 return found.clone();
             }
             let found = self.sample_biomes(at);
-            *cache = Some((at, std::time::Instant::now(), found.clone()));
+            *cache = Some((at, web_time::Instant::now(), found.clone()));
             found
         })
     }

@@ -282,7 +282,7 @@ impl Dim {
     /// the `fresh` cubes (never loaded, filled whole) as they end up.
     pub fn area_fill(&mut self, c: &'static Content, fill: &AreaFill, fresh: &[IVec3]) -> FillStats {
         let mut stats = FillStats::default();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let targets: Vec<(IVec3, Arc<Cube>)> = self
             .space
             .cubes
@@ -377,7 +377,7 @@ impl Dim {
             self.add_missing_block_data(0, c, cp);
         }
         stats.apply_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         stats.relit = relight_after(c, self.id, fill.state, &mut self.space.cubes, &mut self.space.light_dirty, &relight, &lost_light);
         stats.light_ms = start.elapsed().as_secs_f64() * 1000.0;
         // Lit for good: they go out to players like any loaded cube.

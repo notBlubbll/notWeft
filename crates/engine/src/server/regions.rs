@@ -381,7 +381,7 @@ impl DimSet {
     /// Makes area edit `fill` (its id given here): every region's loaded cubes now, the rest
     /// when they load. `fresh` cubes are not loaded and filled whole: made directly.
     pub fn area_fill(&mut self, c: &'static Content, mut fill: super::area::AreaFill, fresh: &[IVec3]) {
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         fill.id = self.edits.last().map_or(1, |e| e.id + 1);
         Arc::make_mut(&mut self.edits).push(fill.clone());
         // Regions first (making one may merge others), then who gets what.

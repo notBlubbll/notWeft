@@ -329,7 +329,7 @@ impl Screen for Death {
 /// The chat's messages: the last 20 in the open chat, otherwise the last 10 of those under ten
 /// seconds old (the HUD).
 pub fn chat_lines(ui: &mut Ui, client: &crate::client::Client, lang: &crate::ui::lang::Lang, input: &crate::input::Input, open: bool) {
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     let look = crate::settings::chat_look();
     let said: Vec<_> = client
         .chat

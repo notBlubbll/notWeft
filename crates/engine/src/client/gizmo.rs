@@ -2,7 +2,7 @@
 //! hitboxes like vanilla). Client groups are built here every frame; server groups and mods'
 //! groups arrive as shapes, only for groups this player turned on.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::{DVec3, IVec3};
 

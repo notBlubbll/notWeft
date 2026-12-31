@@ -5,6 +5,7 @@
 //! verified had its source read by a maintainer; the others show only when asked for.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -192,7 +193,7 @@ pub fn refresh(cache: &Path) {
     update(|s| s.status = Status::Loading);
     if fake::on() {
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            crate::sleep(std::time::Duration::from_millis(600));
             update(|s| (s.index, s.status) = (Some(fake::mods()), Status::Idle));
         });
         return;
@@ -719,7 +720,7 @@ mod fake {
     /// Takes a moment, then `id` and what it needs are "installed".
     pub fn install(plan: Vec<IndexMod>) {
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1200));
+            crate::sleep(std::time::Duration::from_millis(1200));
             let mut have = INSTALLED.lock();
             for m in plan {
                 let b = m.fitting().unwrap();

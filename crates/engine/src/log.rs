@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Instant;
+use web_time::Instant;
 
 use log::{Level, LevelFilter, Metadata, Record};
 use parking_lot::{Mutex, RwLock};

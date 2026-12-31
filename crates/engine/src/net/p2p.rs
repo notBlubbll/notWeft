@@ -30,10 +30,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
         let mut builder = tokio::runtime::Builder::new_current_thread();
         #[cfg(not(target_arch = "wasm32"))]
         builder.worker_threads(2).thread_name("net");
-        builder
-            .enable_all()
-            .build()
-            .expect("tokio runtime")
+        builder.enable_all().build().expect("tokio runtime")
     })
 }
 
@@ -161,9 +158,14 @@ async fn endpoint(settings: &Settings, accept: bool, port: Option<u16>) -> Resul
         b = b.alpns(vec![ALPN.to_vec()]);
     }
     if let Some(port) = port {
-        b = b
-            .bind_addr(std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)))
-            .map_err(|e| format!("network: {e}"))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            b = b
+                .bind_addr(std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)))
+                .map_err(|e| format!("network: {e}"))?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = port;
     }
     b.bind().await.map_err(|e| format!("network: {e}"))
 }

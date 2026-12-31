@@ -3,19 +3,24 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Instant;
+use web_time::Instant;
 
 use rayon::prelude::*;
 use weft_abi::{self as abi, ModId};
 
 use crate::content::{self, ModMeta, RawRegistrar};
 
+#[cfg(not(target_arch = "wasm32"))]
+type Lib = libloading::Library;
+#[cfg(target_arch = "wasm32")]
+type Lib = ();
+
 pub struct LoadedMod {
     pub id: String,
     pub assets: PathBuf,
     source: PathBuf,
     revision: u64,
-    _lib: libloading::Library,
+    _lib: Lib,
     decl: &'static abi::ModDecl,
 }
 
@@ -458,7 +463,15 @@ pub fn load(
                 source: source.clone(),
             });
         };
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unreachable_code)]
+        let (lib, decl): (Lib, *const abi::ModDecl) = {
+            let _ = (dedicated, &lib_path);
+            rejected("a browser can't load libraries".into(), &mut off, &mut errors);
+            continue;
+        };
         // Windows locks loaded libraries; loading a copy keeps the original rebuildable.
+        #[cfg(not(target_arch = "wasm32"))]
         if let Err(e) = std::fs::File::open(&lib_path)
             .map_err(|e| e.to_string())
             .and_then(check_arch)
@@ -466,8 +479,11 @@ pub fn load(
             rejected(e, &mut off, &mut errors);
             continue;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let copy = shadow.join(format!("{}-{}", std::process::id(), lib_path.file_name().unwrap().to_string_lossy()));
+        #[cfg(not(target_arch = "wasm32"))]
         let load_from = if cfg!(windows) && std::fs::copy(&lib_path, &copy).is_ok() { copy } else { lib_path.clone() };
+        #[cfg(not(target_arch = "wasm32"))]
         let lib = match unsafe { libloading::Library::new(&load_from) } {
             Ok(lib) => lib,
             Err(e) => {
@@ -475,6 +491,7 @@ pub fn load(
                 continue;
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let entry: libloading::Symbol<unsafe extern "C" fn() -> *const abi::ModDecl> = match unsafe { lib.get(abi::ENTRY_SYMBOL) } {
             Ok(entry) => entry,
             Err(_) => {
@@ -482,7 +499,9 @@ pub fn load(
                 continue;
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let decl = unsafe { entry() };
+        #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
         if decl.is_null() {
             rejected("empty mod declaration".into(), &mut off, &mut errors);
             continue;

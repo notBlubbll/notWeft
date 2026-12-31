@@ -173,7 +173,7 @@ const RAIN_SLICES: u64 = 16;
 
 #[derive(Default)]
 struct RainCover {
-    built: Option<(u32, IVec3, std::time::Instant)>,
+    built: Option<(u32, IVec3, web_time::Instant)>,
     roofs: Vec<i32>,
     buffers: Vec<(BufferId, u32)>,
 }
@@ -184,7 +184,7 @@ impl RainCover {
         const ACROSS: usize = (16 / CELL) as usize;
         const SIDE: usize = CUBES as usize * ACROSS;
         let edge = (cam.pos.floor().as_ivec3() >> 4) - IVec3::splat(CUBES as i32 / 2);
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         if self
             .built
             .is_none_or(|(dim, old, since)| dim != world.dim || old != edge || (now - since).as_secs_f32() >= 0.25)

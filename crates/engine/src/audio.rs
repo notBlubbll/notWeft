@@ -6,7 +6,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use glam::{DVec3, Quat};
@@ -14,16 +14,28 @@ use kira::effect::filter::{FilterBuilder, FilterHandle};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+#[cfg(not(target_arch = "wasm32"))]
 use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
 use kira::track::{SendTrackBuilder, SendTrackHandle, SpatialTrackBuilder, SpatialTrackHandle, TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Tween};
 use rustc_hash::FxHashMap;
+use web_time::Instant;
 use weft_abi::{MusicSource, MusicStatus, Str, local_music as op};
 
 use crate::assets::Assets;
 use crate::content::content;
 
 mod live;
+
+/// Music streams from disk on a desktop; a browser plays it whole as a static sound.
+#[cfg(not(target_arch = "wasm32"))]
+type MusicData = StreamingSoundData<kira::sound::FromFileError>;
+#[cfg(target_arch = "wasm32")]
+type MusicData = StaticSoundData;
+#[cfg(not(target_arch = "wasm32"))]
+type MusicHandle = StreamingSoundHandle<kira::sound::FromFileError>;
+#[cfg(target_arch = "wasm32")]
+type MusicHandle = StaticSoundHandle;
 
 pub(crate) const STREAM_REACH: f64 = live::REACH;
 const MAX_STREAMS: usize = 32;
@@ -92,7 +104,7 @@ const GAIN_STEP: f32 = 0.005;
 const SILENT: f32 = 0.001;
 
 struct Bed {
-    handle: StreamingSoundHandle<kira::sound::FromFileError>,
+    handle: MusicHandle,
     gain: f32,
     silent_since: Option<Instant>,
 }
@@ -152,7 +164,7 @@ pub struct Audio {
     files: FxHashMap<String, Option<StaticSoundData>>,
     /// Files of a `name*` pattern.
     globs: FxHashMap<String, Vec<String>>,
-    music: Option<StreamingSoundHandle<kira::sound::FromFileError>>,
+    music: Option<MusicHandle>,
     next_music: Instant,
     beds: FxHashMap<usize, Bed>,
     spots: FxHashMap<usize, Instant>,
@@ -198,7 +210,7 @@ struct LocalPlayback {
     name: String,
     duration: f64,
     paused: bool,
-    sound: StreamingSoundHandle<kira::sound::FromFileError>,
+    sound: MusicHandle,
     track: SpatialTrackHandle,
     filter: FilterHandle,
     source_filter: SourceFilter,
@@ -240,10 +252,7 @@ impl LocalMusic {
                     .ok()
                     .map(|i| &self.tracks[i])
                     .filter(|track| track.stamp == stamp)
-                    .map_or_else(
-                        || StreamingSoundData::from_file(&path).map_or(0.0, |data| data.duration().as_secs_f64()),
-                        |track| track.duration,
-                    );
+                    .map_or_else(|| load_music(&path).map_or(0.0, |data| data.duration().as_secs_f64()), |track| track.duration);
                 Some(LocalTrack { name, stamp, duration })
             })
             .collect();
@@ -292,10 +301,24 @@ impl LocalMusic {
 
     pub fn update(&mut self, source: Option<(DVec3, SourceFilter)>, listener: DVec3) -> bool {
         let Some(playback) = &mut self.playing else { return false };
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(error) = playback.sound.pop_error() {
             log::warn!("local music {}: {error}", playback.name);
             self.failed = Some(playback.source);
         } else if let Some((position, filter)) = source.filter(|_| playback.sound.state() != PlaybackState::Stopped) {
+            playback
+                .track
+                .set_position(audio_position(position, listener), Tween::default());
+            if filter != playback.source_filter {
+                playback.filter.set_cutoff(f64::from(filter.cutoff), QUICK);
+                playback.track.set_volume(db(f64::from(filter.gain)), QUICK);
+                playback.source_filter = filter;
+                log::trace!(target: "acoustics::paths", "local music at {position}: source cutoff {:.0}, gain {:.3}", filter.cutoff, filter.gain);
+            }
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((position, filter)) = source.filter(|_| playback.sound.state() != PlaybackState::Stopped) {
             playback
                 .track
                 .set_position(audio_position(position, listener), Tween::default());
@@ -355,6 +378,29 @@ fn sound_path(assets: &Assets, name: &str) -> Option<std::path::PathBuf> {
     assets
         .path(name, "sounds", "ogg")
         .or_else(|| assets.path(name, "sounds", "wav"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_static(path: &Path) -> Result<StaticSoundData, kira::sound::FromFileError> {
+    StaticSoundData::from_file(path)
+}
+
+/// A browser has no `from_file`: the file is read and decoded whole instead.
+#[cfg(target_arch = "wasm32")]
+fn load_static(path: &Path) -> Result<StaticSoundData, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_music(path: impl AsRef<Path>) -> Result<MusicData, kira::sound::FromFileError> {
+    StreamingSoundData::from_file(path)
+}
+
+/// A browser has no streaming sounds: the whole file is decoded as a static sound instead.
+#[cfg(target_arch = "wasm32")]
+fn load_music(path: impl AsRef<Path>) -> Result<MusicData, String> {
+    load_static(path.as_ref())
 }
 
 const QUICK: Tween = Tween { start_time: kira::StartTime::Immediate, duration: Duration::from_millis(400), easing: kira::Easing::Linear };
@@ -470,7 +516,7 @@ impl Audio {
             return d.clone();
         }
         let path = sound_path(assets, name);
-        let data = path.and_then(|p| match StaticSoundData::from_file(&p) {
+        let data = path.and_then(|p| match load_static(&p) {
             Ok(d) => Some(d),
             Err(e) => {
                 log::warn!("sound {name}: {e}");
@@ -614,7 +660,7 @@ impl Audio {
             }
             let track = &m.tracks[(self.random() * m.tracks.len() as f32) as usize % m.tracks.len()];
             let Some(data) = sound_path(assets, track).and_then(|p| {
-                StreamingSoundData::from_file(p)
+                load_music(p)
                     .inspect_err(|e| log::warn!("ambient {track}: {e}"))
                     .ok()
             }) else {
@@ -682,7 +728,7 @@ impl Audio {
             return false;
         }
         let result = (|| -> Result<LocalPlayback, String> {
-            let data = StreamingSoundData::from_file(folder.join(name)).map_err(|err| err.to_string())?;
+            let data = load_music(folder.join(name)).map_err(|err| err.to_string())?;
             let duration = data.duration().as_secs_f64();
             let mut builder = SpatialTrackBuilder::new()
                 .distances((4.0, 48.0))
@@ -745,7 +791,7 @@ impl Audio {
             log::warn!("missing music {track}");
             return;
         };
-        match StreamingSoundData::from_file(&path) {
+        match load_music(&path) {
             Ok(data) => match self.groups[crate::registry::MUSIC_CATEGORY as usize]
                 .play(data.fade_in_tween(Tween { duration: Duration::from_secs(3), ..Default::default() }))
             {

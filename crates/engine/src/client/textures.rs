@@ -282,7 +282,7 @@ impl GameTextures {
             return;
         }
         let ids = std::mem::take(&mut i.requests);
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let loaded = load(&i.entries, &i.assets, &ids);
         let n = loaded.len();
         for l in loaded {

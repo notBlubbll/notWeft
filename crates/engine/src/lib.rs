@@ -88,6 +88,20 @@ pub fn export_models(opts: &Options, out: &std::path::Path) -> Result<usize, Str
     Ok(n)
 }
 
+/// Sleeps for `duration`: `std::thread::sleep` panics on wasm32-unknown-unknown, so a browser
+/// waits on `web_time::Instant` instead.
+pub(crate) fn sleep(duration: std::time::Duration) {
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::sleep(duration);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let start = web_time::Instant::now();
+        while start.elapsed() < duration {
+            std::hint::spin_loop();
+        }
+    }
+}
+
 pub fn init_workers() {
     // The frame's own parallel work (culling, taking terrain) runs here and the main thread
     // waits for it: above the bulk pools, which keep every core busy while loading.

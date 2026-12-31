@@ -105,11 +105,53 @@ pub(crate) fn sleep(duration: std::time::Duration) {
 pub fn init_workers() {
     // The frame's own parallel work (culling, taking terrain) runs here and the main thread
     // waits for it: above the bulk pools, which keep every core busy while loading.
+    #[cfg(not(target_arch = "wasm32"))]
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(workers())
         .start_handler(|_| set_priority(PRIORITY_ABOVE_NORMAL))
         .build_global();
+    // A plain wasm build can't start threads, so this one is the pool's worker (see `Workers`).
+    #[cfg(target_arch = "wasm32")]
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .use_current_thread()
+        .build_global();
     set_priority(PRIORITY_ABOVE_NORMAL);
+}
+
+/// A pool of work.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Workers = rayon::ThreadPool;
+
+/// A pool of work on a plain wasm build, which can't start threads: rayon's global pool, whose
+/// one worker `init_workers` made this thread, seen through what the engine's pools need.
+#[cfg(target_arch = "wasm32")]
+pub struct Workers;
+
+#[cfg(target_arch = "wasm32")]
+impl Workers {
+    /// Runs `op` here: this thread is the pool's one worker, so the work `op` starts is done as
+    /// `op` goes.
+    pub fn install<OP, R>(&self, op: OP) -> R
+    where
+        OP: FnOnce() -> R + Send,
+        R: Send,
+    {
+        op()
+    }
+
+    /// For the next time this thread waits for the pool's work.
+    pub fn spawn<OP>(&self, op: OP)
+    where
+        OP: FnOnce() + Send + 'static,
+    {
+        rayon::spawn(op)
+    }
+
+    /// This thread.
+    pub fn current_num_threads(&self) -> usize {
+        1
+    }
 }
 
 /// Cached worker count, since asking the system may take too much time on a hot path
@@ -126,36 +168,45 @@ fn workers() -> usize {
 /// The pool for bulk work queued by the thousand (generating and saving cubes). Work that
 /// something waits for (region ticks, path searches, meshing) runs on the global pool: queued
 /// behind a full generation backlog there, a tick or a frame waited for all of it.
-pub fn background() -> &'static rayon::ThreadPool {
+pub fn background() -> &'static Workers {
     static POOL: Pool = Pool::new();
     pool(&POOL, "background", workers(), true)
 }
 
 /// Meshing: queued by the thousand while loading, so apart from the global pool, where the
 /// frame's culling waited behind it.
-pub fn meshing() -> &'static rayon::ThreadPool {
+pub fn meshing() -> &'static Workers {
     static POOL: Pool = Pool::new();
     pool(&POOL, "mesh", workers(), true)
 }
 
 /// Meshing of what the player is looking at changing (around them, edits): a few threads of
 /// normal priority, not behind the loading queue.
-pub fn meshing_urgent() -> &'static rayon::ThreadPool {
+pub fn meshing_urgent() -> &'static Workers {
     static POOL: Pool = Pool::new();
     pool(&POOL, "mesh urgent", 4, false)
 }
 
-pub type Pool = std::sync::OnceLock<rayon::ThreadPool>;
+pub type Pool = std::sync::OnceLock<Workers>;
 
 /// A pool of its own, made on first use; `low` puts it below normal priority with the bulk work.
-pub fn pool(cell: &'static Pool, name: &'static str, threads: usize, low: bool) -> &'static rayon::ThreadPool {
+/// On a plain wasm build there is the one pool (see `Workers`).
+pub fn pool(cell: &'static Pool, name: &'static str, threads: usize, low: bool) -> &'static Workers {
     cell.get_or_init(|| {
-        let b = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(move |i| format!("{name} {i}"));
-        if low { b.start_handler(|_| lower_priority()) } else { b }
-            .build()
-            .expect(name)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let b = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(move |i| format!("{name} {i}"));
+            if low { b.start_handler(|_| lower_priority()) } else { b }
+                .build()
+                .expect(name)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (name, threads, low);
+            Workers
+        }
     })
 }
 

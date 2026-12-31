@@ -15,4 +15,5 @@ weft_noise.workspace = true
 log.workspace = true
 zip.workspace = true
 wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"

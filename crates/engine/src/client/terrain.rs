@@ -164,7 +164,7 @@ fn band_of(def: &crate::content::DimensionDef, seed: u64, col: IVec2) -> Option<
 /// Threads for lighting what arrived: the background pool's queue is long with generation and
 /// meshing while loading, and the terrain thread waits for this. Below normal priority like the
 /// other bulk work: the frame's culling comes first.
-pub fn pool() -> &'static rayon::ThreadPool {
+pub fn pool() -> &'static crate::Workers {
     static POOL: crate::Pool = crate::Pool::new();
     crate::pool(&POOL, "terrain light", crate::workers(), true)
 }

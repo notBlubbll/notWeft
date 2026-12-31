@@ -5578,6 +5578,8 @@ dependencies = [
  "sha2",
  "syn 2.0.119",
  "tokio",
+ "web-sys",
+ "web-time",
  "webpki-roots",
  "weft_abi",
  "weft_noise",
@@ -5625,6 +5627,7 @@ dependencies = [
 name = "weft_web"
 version = "26.12.2"
 dependencies = [
+ "log",
  "weft_render",
  "weft_wgpu",
  "wgpu",
@@ -5637,6 +5640,7 @@ dependencies = [
  "console_error_panic_hook",
  "log",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "weft_engine",
  "weft_noise",
  "weft_render",

@@ -35,10 +35,10 @@ The changes are small on purpose; everything else follows upstream's `master` (s
 
 - [`backends/wgpu/src/lib.rs`](backends/wgpu/src/lib.rs) — `WgpuBackend::with_backends(desc, backends)`: the same backend on the wgpu APIs you name, tried in order, with no fallback to another. `new` uses it with the platform's own API first, as before.
 - [`backends/dx12`](backends/dx12) — `weft_dx12`: DirectX 12 only, through wgpu. If it cannot run, nothing else is tried: you asked for DX12.
-- [`backends/web`](backends/web) — `weft_web`: in a browser, WebGL2 first (it is set up synchronously, so the game can start on it), then the browser's WebGPU; on a desktop, wgpu's OpenGL path, which is what WebGL2 is.
-- [`crates/web`](crates/web) — `weft_web_app`: the game as a WebAssembly module (wasm-bindgen), the engine on the `web` engine. It mirrors [`crates/android`](crates/android).
+- [`backends/web`](backends/web) — `weft_web`: in a browser, WebGPU first (`prepare()` waits for it ahead of the engine's start, since wgpu's setup there waits on the page's promises), then WebGL2; on a desktop, wgpu's OpenGL path, which is what WebGL2 is.
+- [`crates/web`](crates/web) — `weft_web_app`: the game as a WebAssembly module (wasm-bindgen), the engine on the `web` engine: `prepare()` then `start()`. It mirrors [`crates/android`](crates/android).
 - [`web/`](web) — the page the module runs in (a canvas, a "Click to play" button and a status line), and [`pages.yml`](.github/workflows/pages.yml) that builds the module and deploys the page.
-- [`crates/engine`](crates/engine) — a few `#[cfg(target_arch = "wasm32")]` guards where a library has no API for a plain wasm target (tokio's sockets, mimalloc, arboard, kira's streaming sounds, libloading, iroh's socket binding, and `std::time::Instant`, which panics in a browser — the engine uses [`web-time`](https://crates.io/crates/web-time) instead, which is `std` on every other target).
+- [`crates/engine`](crates/engine) — a few `#[cfg(target_arch = "wasm32")]` guards where a library has no API for a plain wasm target (tokio's sockets, mimalloc, arboard, kira's streaming sounds, libloading, iroh's socket binding, and `std::time::Instant`, which panics in a browser — the engine uses [`web-time`](https://crates.io/crates/web-time) instead, which is `std` on every other target). There the window's canvas is put in the page, the log goes to the console, and the work pools run on the page's one thread.
 
 ## Render engines
 
@@ -49,9 +49,9 @@ Pick one at start: `weft --renderer dx12`, or in Settings under the renderer cho
 | `vulkan` | Upstream's own backend (ash), the default | unchanged |
 | `wgpu` | wgpu 30: DX12 on Windows, Metal on macOS, Vulkan elsewhere | unchanged, plus `with_backends` |
 | `dx12` | wgpu pinned to DirectX 12 | **runs**: on the test machine (Windows, GeForce GTX 1080) the game started on `wgpu dx12` and rendered a world at about 56 fps in a 45 s run, with no renderer errors |
-| `web` | WebGL2 / WebGPU in a browser; OpenGL (wgpu's GL backend) on a desktop | **desktop**: on the test machine wgpu's OpenGL path reported neither bindless-texture feature the game needs, so the game fell back to Vulkan as designed — whether it runs depends on the GL driver. **browser**: the WebAssembly build compiles for `wasm32-unknown-unknown`; see [Play in the browser](#play-in-the-browser) for what is and is not verified |
+| `web` | WebGPU first, then WebGL2 in a browser; OpenGL (wgpu's GL backend) on a desktop | **desktop**: wgpu 30's GL backend reports neither bindless feature the game needs (see below), so on the test machine the game logged why and fell back to Vulkan as designed — it will do the same on any desktop until wgpu's GL backend grows them. **browser**: tested in an embedded Chromium on the same machine (WebGL2 through ANGLE/D3D11): the page loads the module, waits for the GPU, the engine starts, creates its canvas and logs to the console, but neither of wgpu's browser backends reported the bindless features there, so the renderer could not start. A current Chrome or Edge with WebGPU may do better; that was not verified |
 
-The game needs two GPU features that not every backend has: a bindless table of 65 536 textures and per-draw immediates. The `web` engine reports exactly which one is missing when it cannot start.
+The game needs two GPU features that not every backend has: a bindless table of 65 536 textures and per-draw immediates. The `web` engine reports exactly which one is missing when it cannot start. With wgpu 30 that rules out its GL backend (WebGL2 and desktop OpenGL), which reports neither; on the test machine that meant the game fell back to Vulkan, and in the browser the renderer could not start. The wgpu backend can only do what wgpu reports, so this improves with wgpu.
 
 ## Build and run
 
@@ -88,8 +88,8 @@ python -m http.server -d web          # then open http://localhost:8000 and clic
 
 What works and what does not in a browser today:
 
-- **Works**: the window, input, the renderer (WebGL2, or WebGPU where the browser has it), the engine's menus. The module compiles for the browser target and the engine runs there; see the status table above for what was checked on a real browser.
-- **Does not work yet**: mods are native libraries the engine loads at run time, and a browser cannot load libraries, so the game mod `base` is not in the browser build yet — there are the engine's menus, no world. Saves and settings have no disk to go to, so nothing is kept between visits. Sound, the clipboard and direct connections to an address (`host:port`) need a desktop; peer-to-peer tickets go through iroh's relay. The build is single-threaded (plain `wasm32-unknown-unknown`, no shared memory): it works in every browser, but the engine's worker threads do not run there.
+- **Works**: loading the page and the module, waiting for the page's GPU (`prepare()`), the engine's start: its canvas, input and the log in the browser console. On the test machine the renderer then reported what it lacked (see the table above).
+- **Does not work yet**: in the test browser the renderer itself (wgpu's browser backends lack the bindless features there). Mods are native libraries the engine loads at run time, and a browser cannot load libraries, so the game mod `base` is not in the browser build yet — there are the engine's menus, no world. Saves and settings have no disk to go to, so nothing is kept between visits. Sound, the clipboard and direct connections to an address (`host:port`) need a desktop; peer-to-peer tickets go through iroh's relay. The build is single-threaded (plain `wasm32-unknown-unknown`, no shared memory): it works in every browser, but the engine's worker threads do not run there, and every pool runs on the page's one thread.
 
 Bringing the game mod into the browser build (built in instead of loaded) is the next step.
 

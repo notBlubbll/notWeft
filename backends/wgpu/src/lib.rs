@@ -129,6 +129,16 @@ struct Internal {
 /// A pipeline and its buffers: binding, buffer, offset, size.
 type GroupKey = (u32, Vec<(u32, u32, u64, u64)>);
 
+/// A GPU wgpu picked, with its device: what a browser has to wait for before the engine starts,
+/// since its promises can't be waited for from inside the engine's start.
+pub struct Ready {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub info: wgpu::AdapterInfo,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
 pub struct WgpuBackend {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -204,16 +214,18 @@ impl WgpuBackend {
             .as_raw();
         let mut tried = Vec::new();
         for backends in backends {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends,
-                // Indirect calls checked: on DX12 that is also what puts `first_instance` and
-                // `base_vertex` into the shaders' builtins.
-                flags: if desc.debug { wgpu::InstanceFlags::debugging() } else { wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL },
-                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
-            });
+            let instance = Self::instance(backends, desc.debug);
             // SAFETY: the window outlives the backend, which the engine drops first.
             let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(display), raw_window_handle: window };
-            let surface = unsafe { instance.create_surface_unsafe(target) }.map_err(err("creating surface"))?;
+            let surface = match unsafe { instance.create_surface_unsafe(target) } {
+                Ok(surface) => surface,
+                // A canvas holds one context, so an API tried after another may not get one: the
+                // next is tried, and the reason is kept with the others.
+                Err(e) => {
+                    tried.push(format!("{backends:?}: creating surface: {e}"));
+                    continue;
+                }
+            };
             let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
@@ -230,10 +242,23 @@ impl WgpuBackend {
         Err(Error(tried.join("; ")))
     }
 
-    fn open(desc: &BackendDesc, surface: wgpu::Surface<'static>, adapter: wgpu::Adapter) -> Result<WgpuBackend, String> {
+    /// The instance of the wgpu API `backends` names.
+    fn instance(backends: wgpu::Backends, debug: bool) -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            // Indirect calls checked: on DX12 that is also what puts `first_instance` and
+            // `base_vertex` into the shaders' builtins.
+            flags: if debug { wgpu::InstanceFlags::debugging() } else { wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL },
+            ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+        })
+    }
+
+    /// What a device of `adapter` is asked for: it must have what the game needs, and has what
+    /// else it offers of what is wanted. `Err` says what it lacks.
+    fn request(adapter: &wgpu::Adapter) -> Result<(wgpu::DeviceDescriptor<'static>, wgpu::AdapterInfo), String> {
         use wgpu::Features as F;
         let info = adapter.get_info();
-        let (device_name, name) = (info.name.clone(), format!("wgpu {}", info.backend.to_str()));
+        let device_name = info.name.clone();
         let has = adapter.features();
         let needed = F::TEXTURE_BINDING_ARRAY
             | F::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
@@ -256,13 +281,80 @@ impl WgpuBackend {
             | F::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | timing;
         let features = needed | (has & wanted);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("weft"),
-            required_features: features,
-            required_limits: limits,
-            ..Default::default()
-        }))
-        .map_err(|e| e.to_string())?;
+        Ok((
+            wgpu::DeviceDescriptor { label: Some("weft"), required_features: features, required_limits: limits, ..Default::default() },
+            info,
+        ))
+    }
+
+    /// Waits for a GPU on `backends`, tried in order, and for its device.
+    pub async fn ready(backends: &[wgpu::Backends], debug: bool) -> Result<Ready, Error> {
+        let mut tried = Vec::new();
+        for &backends in backends {
+            let instance = Self::instance(backends, debug);
+            let got = async move {
+                let adapter = instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let (request, info) = Self::request(&adapter)?;
+                let (device, queue) = adapter
+                    .request_device(&request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>(Ready { instance, adapter, info, device, queue })
+            }
+            .await;
+            match got {
+                Ok(ready) => return Ok(ready),
+                Err(e) => tried.push(format!("{backends:?}: {e}")),
+            }
+        }
+        Err(Error(tried.join("; ")))
+    }
+
+    /// Starts on a GPU `ready` got, on the window.
+    pub fn with_ready(desc: &BackendDesc, ready: Ready) -> Result<WgpuBackend, Error> {
+        let display = desc
+            .window
+            .display_handle()
+            .map_err(err("display handle"))?
+            .as_raw();
+        let window = desc
+            .window
+            .window_handle()
+            .map_err(err("window handle"))?
+            .as_raw();
+        // SAFETY: the window outlives the backend, which the engine drops first.
+        let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(display), raw_window_handle: window };
+        let surface = unsafe { ready.instance.create_surface_unsafe(target) }.map_err(err("creating surface"))?;
+        let Ready { instance: _, adapter, info, device, queue } = ready;
+        Self::open_device(desc, surface, adapter, info, device, queue).map_err(Error)
+    }
+
+    /// Opens `adapter`'s device, asked for as this is called.
+    fn open(desc: &BackendDesc, surface: wgpu::Surface<'static>, adapter: wgpu::Adapter) -> Result<WgpuBackend, String> {
+        let (request, info) = Self::request(&adapter)?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&request)).map_err(|e| e.to_string())?;
+        Self::open_device(desc, surface, adapter, info, device, queue)
+    }
+
+    /// Opens a device that was asked for: its errors are logged from here on.
+    fn open_device(
+        desc: &BackendDesc,
+        surface: wgpu::Surface<'static>,
+        adapter: wgpu::Adapter,
+        info: wgpu::AdapterInfo,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Result<WgpuBackend, String> {
+        use wgpu::Features as F;
+        let (device_name, name) = (info.name.clone(), format!("wgpu {}", info.backend.to_str()));
+        let features = device.features();
+        let timing = F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS | F::TIMESTAMP_QUERY_INSIDE_PASSES;
         device.on_uncaptured_error(Arc::new(|e| match e {
             wgpu::Error::Validation { description, .. } => log::error!(target: "wgpu", "{description}"),
             e => log::error!(target: "wgpu", "{e}"),

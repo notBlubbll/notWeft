@@ -1,24 +1,56 @@
-//! The game in a browser: WebGL2 first, then WebGPU. The same code as the `wgpu` backend over
+//! The game in a browser: WebGPU first, then WebGL2. The same code as the `wgpu` backend over
 //! wgpu's browser API; on a desktop it is that API's OpenGL path, which is what WebGL2 is, so
 //! `--renderer web` tries it there too.
+//!
+//! In a browser, wgpu's WebGPU setup waits on the page's promises, which the engine's start can't
+//! wait for: `prepare` does that ahead of it, and the renderer starts on what it got.
 
 use weft_render::{Backend, BackendDesc, Error};
 use weft_wgpu::WgpuBackend;
 
-// WebGL2 is set up synchronously, so the game can start on it; the browser's WebGPU is set up
-// through a JS promise, which cannot be waited on synchronously.
-#[cfg(target_arch = "wasm32")]
-const BACKENDS: &[wgpu::Backends] = &[wgpu::Backends::GL, wgpu::Backends::BROWSER_WEBGPU];
-
 #[cfg(not(target_arch = "wasm32"))]
 const BACKENDS: &[wgpu::Backends] = &[wgpu::Backends::GL];
 
-/// WebGL2 or WebGPU in a browser, OpenGL on a desktop.
+/// The browser's WebGPU first: a canvas holds one context, so WebGL2 is tried only where WebGPU
+/// could not be used (in the engine's start, on the canvas alone).
+#[cfg(target_arch = "wasm32")]
+static READY: std::sync::Mutex<Option<weft_wgpu::Ready>> = std::sync::Mutex::new(None);
+
+/// Waits for the browser's WebGPU before the engine starts; where there is none, the renderer
+/// starts on WebGL2 instead (a warning in the log says why).
+#[cfg(target_arch = "wasm32")]
+pub async fn prepare() -> Result<(), Error> {
+    let got = WgpuBackend::ready(&[wgpu::Backends::BROWSER_WEBGPU], false).await;
+    match got {
+        Ok(ready) => *READY.lock().unwrap() = Some(ready),
+        Err(e) => log::warn!("the browser's WebGPU, so WebGL2 it is: {e}"),
+    }
+    Ok(())
+}
+
+/// Nothing to wait for before the engine starts.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn prepare() -> Result<(), Error> {
+    Ok(())
+}
+
+/// WebGPU or WebGL2 in a browser, OpenGL on a desktop.
 pub struct WebBackend;
 
 impl WebBackend {
-    /// Starts on the browser's WebGL2 (OpenGL on a desktop), else its WebGPU.
+    /// Starts on the GPU `prepare` waited for in a browser, else on the desktop's OpenGL.
     pub fn new(desc: &BackendDesc) -> Result<Box<dyn Backend>, Error> {
-        Ok(Box::new(WgpuBackend::with_backends(desc, BACKENDS.to_vec())?))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Ok(Box::new(WgpuBackend::with_backends(desc, BACKENDS.to_vec())?))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The canvas holds one context: where WebGPU had none, WebGL2 takes it.
+            match READY.lock().unwrap().take() {
+                Some(ready) => Ok(Box::new(WgpuBackend::with_ready(desc, ready)?)),
+                None => Ok(Box::new(WgpuBackend::with_backends(desc, vec![wgpu::Backends::GL])?)),
+            }
+        }
     }
 }

@@ -243,7 +243,10 @@ impl log::Log for Logger {
         let line = format!("{t:9.3} {name} [{short}] {}", record.args());
         #[cfg(target_os = "android")]
         logcat(record.level(), &line);
-        #[cfg(not(target_os = "android"))]
+        // A browser has no stderr to read: its console instead.
+        #[cfg(all(not(target_os = "android"), target_arch = "wasm32"))]
+        web_sys::console::log_1(&web_sys::wasm_bindgen::JsValue::from_str(&line));
+        #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
         {
             let mut out = std::io::stderr().lock();
             let _ = writeln!(out, "\x1b[90m{t:9.3}\x1b[0m {color}{name}\x1b[0m \x1b[90m[{short}]\x1b[0m {}", record.args());

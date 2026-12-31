@@ -1,4 +1,4 @@
-import init, { start } from './pkg/weft_web_app.js';
+import init, { prepare, start } from './pkg/weft_web_app.js';
 
 const overlay = document.getElementById('overlay');
 const play = document.getElementById('play');
@@ -36,6 +36,8 @@ play.addEventListener('click', async () => {
   showStatus('Loading...');
   try {
     await init({ module_or_path: './pkg/weft_web_app_bg.wasm' });
+    showStatus('Waiting for the graphics card...');
+    await prepare();
     showStatus('Starting...');
     try {
       await start();
@@ -53,6 +55,15 @@ play.addEventListener('click', async () => {
     const canvas = gameCanvas();
     if (canvas) {
       canvas.addEventListener('click', focusCanvas);
+      // The game draws at the canvas's pixel size, which winit leaves at the browser's default:
+      // keep it at the size the page shows the canvas, on the screen's own scale.
+      const fit = () => {
+        const scale = window.devicePixelRatio || 1;
+        canvas.width = Math.max(1, Math.round(canvas.clientWidth * scale));
+        canvas.height = Math.max(1, Math.round(canvas.clientHeight * scale));
+      };
+      fit();
+      new ResizeObserver(fit).observe(canvas);
     }
   } catch (e) {
     started = false;

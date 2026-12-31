@@ -527,7 +527,7 @@ impl GpuTerrain {
     }
 }
 
-fn unpacking() -> &'static rayon::ThreadPool {
+fn unpacking() -> &'static crate::Workers {
     static POOL: crate::Pool = crate::Pool::new();
     crate::pool(&POOL, "terrain unpack", 4, true)
 }

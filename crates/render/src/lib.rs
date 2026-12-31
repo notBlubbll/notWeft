@@ -2,7 +2,7 @@
 //!
 //! Model: no vertex buffers (shaders pull from storage buffers), all sampled textures live in a
 //! global bindless table (group 0), per-draw buffers are group 1, small per-draw data may go
-//! through push constants (`var<immediate>`). Shaders are WGSL, prefixed with [`PRELUDE`].
+//! through push constants (`var<immediate>`). Shaders are WGSL, prefixed with [`prelude`].
 
 mod shader;
 
@@ -58,13 +58,17 @@ pub struct TextureId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineId(pub u32);
 
-/// Sampler bindings following the textures in [`PRELUDE`].
+/// Sampler bindings following the textures in the prelude ([`prelude`]).
 pub const SAMPLER_COUNT: usize = 5;
 
-/// Global WGSL declarations every shader can use. Blocks normally clamp to the face edges.
-/// Use `linear_repeat_mipped` for a surface that actually tiles.
-pub const PRELUDE: &str = r#"enable wgpu_binding_array;
-@group(0) @binding(0) var textures: binding_array<texture_2d<f32>, 65536>;
+/// Global WGSL declarations every shader can use, for the textures [`texture_table`] says.
+/// Blocks normally clamp to the face edges. Use `linear_repeat_mipped` for a surface that tiles.
+pub fn prelude() -> String {
+    PRELUDE.replace("{table}", &texture_table().to_string())
+}
+
+const PRELUDE: &str = r#"enable wgpu_binding_array;
+@group(0) @binding(0) var textures: binding_array<texture_2d<f32>, {table}>;
 @group(0) @binding(1) var nearest_clamp: sampler;
 @group(0) @binding(2) var linear_clamp: sampler;
 @group(0) @binding(3) var nearest_mipped: sampler;
@@ -132,6 +136,22 @@ pub fn count_draws(cmds: &[Cmd]) -> (Vec<CountDraw>, u64) {
 /// Every texture of every kind is its own entry (blocks, items, particles, skins, GUI, each
 /// animation frame): big packs have thousands; face records keep 16-bit indices.
 pub const MAX_TEXTURES: u32 = 65536;
+
+/// The textures of a shader's table on a GPU that binds few at once: what WebGL2 guarantees a stage.
+pub const MIN_TEXTURES: u32 = 16;
+
+static TEXTURE_TABLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(MAX_TEXTURES);
+
+/// The textures shaders' tables hold, from now on: a backend whose GPU binds fewer at once than
+/// [`MAX_TEXTURES`] calls this before the game's shaders are parsed, and makes its table of as many.
+pub fn set_texture_table(table: u32) {
+    TEXTURE_TABLE.store(table.clamp(1, MAX_TEXTURES), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The textures shaders' tables hold (see [`set_texture_table`]).
+pub fn texture_table() -> u32 {
+    TEXTURE_TABLE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub mod usage {
     pub const STORAGE: u32 = 1;

@@ -16,14 +16,27 @@ const BACKENDS: &[wgpu::Backends] = &[wgpu::Backends::GL];
 #[cfg(target_arch = "wasm32")]
 static READY: std::sync::Mutex<Option<weft_wgpu::Ready>> = std::sync::Mutex::new(None);
 
-/// Waits for the browser's WebGPU before the engine starts; where there is none, the renderer
-/// starts on WebGL2 instead (a warning in the log says why).
+/// Waits for the browser's WebGPU before the engine starts, and says how many textures shaders'
+/// tables hold (wgpu's backends there report no bindless features, so WebGL2's guaranteed count
+/// unless WebGPU offers more); where there is no usable WebGPU, the renderer starts on WebGL2.
 #[cfg(target_arch = "wasm32")]
 pub async fn prepare() -> Result<(), Error> {
     let got = WgpuBackend::ready(&[wgpu::Backends::BROWSER_WEBGPU], false).await;
     match got {
-        Ok(ready) => *READY.lock().unwrap() = Some(ready),
-        Err(e) => log::warn!("the browser's WebGPU, so WebGL2 it is: {e}"),
+        // WebGPU only when it binds the game's whole table: wgpu's browser WebGPU backend can't
+        // translate the shaders' tables otherwise.
+        Ok(ready) if ready.table == weft_render::MAX_TEXTURES => {
+            weft_render::set_texture_table(ready.table);
+            *READY.lock().unwrap() = Some(ready);
+        }
+        Ok(ready) => {
+            log::warn!("the browser's WebGPU binds {} textures: WebGL2 it is", ready.table);
+            weft_render::set_texture_table(weft_render::MIN_TEXTURES);
+        }
+        Err(e) => {
+            log::warn!("the browser's WebGPU, so WebGL2 it is: {e}");
+            weft_render::set_texture_table(weft_render::MIN_TEXTURES);
+        }
     }
     Ok(())
 }

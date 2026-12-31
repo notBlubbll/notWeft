@@ -69,3 +69,15 @@ pub fn start() -> Result<(), JsValue> {
     weft_engine::init_workers();
     weft_engine::run(RENDERERS, opts).map_err(|e| JsValue::from_str(&e))
 }
+
+/// A test of what survives a reload: saves the game's settings as the game does, then adds a
+/// setting it doesn't know, which the next visit's log (config::load) reports having read.
+#[wasm_bindgen]
+pub fn mark_settings() -> Result<(), JsValue> {
+    let run_dir = std::path::PathBuf::from("weft");
+    weft_engine::config::save(&run_dir, "core");
+    let path = weft_engine::paths::config(&run_dir).join("core.txt");
+    let mut text = weft_engine::files::read_to_string(&path).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    text.push_str("zzz_marker = kept\n");
+    weft_engine::files::write(&path, text.as_bytes()).map_err(|e| JsValue::from_str(&e.to_string()))
+}

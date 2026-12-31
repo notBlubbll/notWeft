@@ -300,7 +300,7 @@ pub fn load(run_dir: &Path) {
         .collect();
     namespaces.dedup();
     for ns in namespaces {
-        let Ok(src) = std::fs::read_to_string(file(run_dir, false, ns)) else { continue };
+        let Ok(src) = crate::files::read_to_string(&file(run_dir, false, ns)) else { continue };
         for (_, k, v) in crate::kv::pairs(&src) {
             let name = format!("{ns}:{k}");
             match by_name(&name).filter(|&id| c.game.configs[id as usize].scope != scope::WORLD) {
@@ -347,7 +347,7 @@ pub fn save(run_dir: &Path, ns: &str) {
     }
     let path = file(run_dir, AUTOMATED.load(Ordering::Relaxed), ns);
     let _ = std::fs::create_dir_all(path.parent().unwrap());
-    if let Err(e) = std::fs::write(&path, out) {
+    if let Err(e) = crate::files::write(&path, out.as_bytes()) {
         log::error!("saving {}: {e}", path.display());
     }
 }

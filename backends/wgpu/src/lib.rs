@@ -72,6 +72,8 @@ struct Table {
     groups: HashMap<u32, wgpu::BindGroup>,
     /// The device takes fewer views than the layout has; otherwise blanks fill the rest.
     partial: bool,
+    /// The textures a group binds: the size of the shaders' table.
+    size: usize,
 }
 
 impl Table {
@@ -79,7 +81,7 @@ impl Table {
         if let Some(g) = self.groups.get(&without) {
             return g.clone();
         }
-        let n = if self.partial { self.views.len().max(1) } else { MAX_TEXTURES as usize };
+        let n = if self.partial && self.size == MAX_TEXTURES as usize { self.views.len().max(1) } else { self.size };
         let views: Vec<&wgpu::TextureView> = (0..n)
             .map(|i| match self.views.get(i) {
                 Some(Some(v)) if i as u32 != without => v,
@@ -137,6 +139,8 @@ pub struct Ready {
     pub info: wgpu::AdapterInfo,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// The textures its table holds (`weft_render::set_texture_table` is called with it).
+    pub table: u32,
 }
 
 pub struct WgpuBackend {
@@ -253,38 +257,84 @@ impl WgpuBackend {
         })
     }
 
-    /// What a device of `adapter` is asked for: it must have what the game needs, and has what
-    /// else it offers of what is wanted. `Err` says what it lacks.
-    fn request(adapter: &wgpu::Adapter) -> Result<(wgpu::DeviceDescriptor<'static>, wgpu::AdapterInfo), String> {
+    /// What a device of `adapter` is asked for, and the textures its table holds. `Err` says what
+    /// it lacks; in a browser, a GPU that binds few textures gets a small table instead.
+    fn request(adapter: &wgpu::Adapter, ask: bool) -> Result<(wgpu::DeviceDescriptor<'static>, wgpu::AdapterInfo, u32), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = ask;
         use wgpu::Features as F;
         let info = adapter.get_info();
         let device_name = info.name.clone();
         let has = adapter.features();
-        let needed = F::TEXTURE_BINDING_ARRAY
-            | F::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | F::IMMEDIATES
-            | F::INDIRECT_FIRST_INSTANCE;
+        let bindless = F::TEXTURE_BINDING_ARRAY | F::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let needed = bindless | F::IMMEDIATES | F::INDIRECT_FIRST_INSTANCE;
+        let limits = adapter.limits();
+        // On a desktop the GPU must have what the game needs; in a browser, a small table does instead.
+        #[cfg(not(target_arch = "wasm32"))]
         if !has.contains(needed) {
             return Err(format!("{device_name} lacks what the game needs: {:?}", needed - has));
         }
-        let limits = adapter.limits();
+        #[cfg(not(target_arch = "wasm32"))]
         if limits.max_binding_array_elements_per_shader_stage < MAX_TEXTURES {
             return Err(format!(
                 "{device_name} can bind {} textures at once, the game needs {MAX_TEXTURES}",
                 limits.max_binding_array_elements_per_shader_stage
             ));
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = device_name;
         let timing = F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS | F::TIMESTAMP_QUERY_INSIDE_PASSES;
         let wanted = F::PARTIALLY_BOUND_BINDING_ARRAY
             | F::MULTI_DRAW_INDIRECT_COUNT
             | F::VERTEX_WRITABLE_STORAGE
             | F::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | timing;
-        let features = needed | (has & wanted);
+        let (features, table) = Self::few_textures(&has, &limits, needed, wanted, ask);
         Ok((
             wgpu::DeviceDescriptor { label: Some("weft"), required_features: features, required_limits: limits, ..Default::default() },
             info,
+            table,
         ))
+    }
+
+    /// The features to ask for and the textures of the table: on a desktop the GPU's own, when it
+    /// has what the game needs; in a browser, where wgpu's backends report no bindless features,
+    /// a table of what WebGL2 guarantees. The features are asked for only where wgpu's device
+    /// request takes them as given (its WebGPU backend): its GL one refuses what the adapter
+    /// didn't report.
+    #[allow(clippy::too_many_arguments)]
+    fn few_textures(
+        has: &wgpu::Features,
+        limits: &wgpu::Limits,
+        needed: wgpu::Features,
+        wanted: wgpu::Features,
+        ask: bool,
+    ) -> (wgpu::Features, u32) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (has, limits, ask);
+            (needed | (*has & wanted), MAX_TEXTURES)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wgpu::Features as F;
+            let few = !(has.contains(F::TEXTURE_BINDING_ARRAY | F::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+                && limits.max_binding_array_elements_per_shader_stage >= MAX_TEXTURES);
+            let bindless = if few && ask {
+                needed & (F::TEXTURE_BINDING_ARRAY | F::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+            } else {
+                F::empty()
+            };
+            let table = if few {
+                limits
+                    .max_binding_array_elements_per_shader_stage
+                    .max(weft_render::MIN_TEXTURES)
+                    .min(MAX_TEXTURES)
+            } else {
+                MAX_TEXTURES
+            };
+            (*has & (needed | wanted) | bindless, table)
+        }
     }
 
     /// Waits for a GPU on `backends`, tried in order, and for its device.
@@ -300,12 +350,12 @@ impl WgpuBackend {
                     })
                     .await
                     .map_err(|e| e.to_string())?;
-                let (request, info) = Self::request(&adapter)?;
+                let (request, info, table) = Self::request(&adapter, true)?;
                 let (device, queue) = adapter
                     .request_device(&request)
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok::<_, String>(Ready { instance, adapter, info, device, queue })
+                Ok::<_, String>(Ready { instance, adapter, info, device, queue, table })
             }
             .await;
             match got {
@@ -331,15 +381,15 @@ impl WgpuBackend {
         // SAFETY: the window outlives the backend, which the engine drops first.
         let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(display), raw_window_handle: window };
         let surface = unsafe { ready.instance.create_surface_unsafe(target) }.map_err(err("creating surface"))?;
-        let Ready { instance: _, adapter, info, device, queue } = ready;
-        Self::open_device(desc, surface, adapter, info, device, queue).map_err(Error)
+        let Ready { instance: _, adapter, info, device, queue, table } = ready;
+        Self::open_device(desc, surface, adapter, info, device, queue, table).map_err(Error)
     }
 
     /// Opens `adapter`'s device, asked for as this is called.
     fn open(desc: &BackendDesc, surface: wgpu::Surface<'static>, adapter: wgpu::Adapter) -> Result<WgpuBackend, String> {
-        let (request, info) = Self::request(&adapter)?;
+        let (request, info, table) = Self::request(&adapter, false)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&request)).map_err(|e| e.to_string())?;
-        Self::open_device(desc, surface, adapter, info, device, queue)
+        Self::open_device(desc, surface, adapter, info, device, queue, table)
     }
 
     /// Opens a device that was asked for: its errors are logged from here on.
@@ -350,10 +400,20 @@ impl WgpuBackend {
         info: wgpu::AdapterInfo,
         device: wgpu::Device,
         queue: wgpu::Queue,
+        table: u32,
     ) -> Result<WgpuBackend, String> {
         use wgpu::Features as F;
+        // Shaders were parsed for the table the browser build chose (see weft_web::prepare).
+        #[cfg(target_arch = "wasm32")]
+        let table = {
+            let _ = table;
+            weft_render::texture_table()
+        };
         let (device_name, name) = (info.name.clone(), format!("wgpu {}", info.backend.to_str()));
         let features = device.features();
+        if table < MAX_TEXTURES {
+            log::warn!("{device_name}: shaders' tables hold {table} textures, the rest is blank");
+        }
         let timing = F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS | F::TIMESTAMP_QUERY_INSIDE_PASSES;
         device.on_uncaptured_error(Arc::new(|e| match e {
             wgpu::Error::Validation { description, .. } => log::error!(target: "wgpu", "{description}"),
@@ -415,7 +475,7 @@ impl WgpuBackend {
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
-            count: std::num::NonZeroU32::new(MAX_TEXTURES),
+            count: std::num::NonZeroU32::new(table),
         }];
         for i in 0..SAMPLER_COUNT as u32 {
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -505,6 +565,7 @@ impl WgpuBackend {
                 period: queue.get_timestamp_period(),
             }
         });
+        let views = if table < MAX_TEXTURES { vec![Some(blank.clone())] } else { Vec::new() };
         let mut backend = WgpuBackend {
             device,
             queue,
@@ -525,10 +586,11 @@ impl WgpuBackend {
                 layout,
                 samplers,
                 blank,
-                views: Vec::new(),
                 free: Vec::new(),
                 groups: HashMap::new(),
                 partial: features.contains(F::PARTIALLY_BOUND_BINDING_ARRAY),
+                size: table as usize,
+                views,
             },
             groups: HashMap::new(),
             frame_no: 0,
@@ -990,13 +1052,18 @@ impl Backend for WgpuBackend {
         } else {
             let t = &mut self.table;
             let index = t.free.pop().unwrap_or(t.views.len() as u32);
-            assert!(index < MAX_TEXTURES, "more than {MAX_TEXTURES} textures");
-            if index as usize == t.views.len() {
-                t.views.push(None);
+            if index >= t.size as u32 {
+                // A small table: slot 0 is the blank one, which every texture beyond it is.
+                0
+            } else {
+                assert!(index < MAX_TEXTURES, "more than {MAX_TEXTURES} textures");
+                if index as usize == t.views.len() {
+                    t.views.push(None);
+                }
+                t.views[index as usize] = Some(view.clone());
+                t.groups.clear();
+                index
             }
-            t.views[index as usize] = Some(view.clone());
-            t.groups.clear();
-            index
         };
         TextureId(
             self.textures
@@ -1022,6 +1089,7 @@ impl Backend for WgpuBackend {
     fn destroy_texture(&mut self, texture: TextureId) {
         if let Some(t) = self.textures.remove(texture.0)
             && t.index != u32::MAX
+            && (t.index != 0 || self.table.size == MAX_TEXTURES as usize)
         {
             self.table.views[t.index as usize] = None;
             self.table.free.push(t.index);

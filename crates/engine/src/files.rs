@@ -9,12 +9,69 @@ use std::collections::{HashMap, HashSet};
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, RwLock};
 
-/// The files of the mounted archive: normalised paths to their bytes.
+/// The files of the mounted archive and of this visit's writes: normalised paths to their bytes.
 #[cfg(target_arch = "wasm32")]
 static FILES: RwLock<Option<HashMap<String, Arc<[u8]>>>> = RwLock::new(None);
 /// Every directory of the mounted archive, including every parent of a file.
 #[cfg(target_arch = "wasm32")]
 static DIRS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
+/// What the page's storage calls ours (it holds one text per file, see `write`).
+#[cfg(target_arch = "wasm32")]
+const PREFIX: &str = "weft:";
+
+/// A file this run wrote that the browser keeps for the next visit, if it is no larger (its
+/// storage is small, and a world's save would fill it).
+#[allow(dead_code)]
+const KEPT_MAX: usize = 1024 * 1024;
+
+/// The browser's storage: where a plain wasm build keeps what it writes.
+#[cfg(target_arch = "wasm32")]
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+    std::fs::write(path, data)
+}
+
+/// Writes a file. In a browser it is kept in memory for this visit, and in the page's storage
+/// for the next one if it is small enough.
+#[cfg(target_arch = "wasm32")]
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let key = key(path);
+    if let Some(dirs) = DIRS.write().unwrap().as_mut() {
+        add_dirs(dirs, parent(&key));
+    }
+    FILES
+        .write()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(key.clone(), Arc::from(data));
+    let Some(store) = storage() else {
+        return Ok(());
+    };
+    if data.len() > KEPT_MAX {
+        log::warn!("{}: {} bytes, too much for the page's storage: kept for this visit only", path.display(), data.len());
+        return Ok(());
+    }
+    // One character per byte: the storage holds text.
+    let text: String = data.iter().map(|&b| char::from(b)).collect();
+    store
+        .set_item(&format!("{PREFIX}{key}"), &text)
+        .map_err(|e| io::Error::new(io::ErrorKind::StorageFull, format!("{e:?}")))?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_to_string(path: &Path) -> io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_to_string(path: &Path) -> io::Result<String> {
+    String::from_utf8(read(path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -134,7 +191,23 @@ pub fn mount(archive: &'static [u8]) -> Result<(), String> {
         add_dirs(&mut dirs, parent(&entry_key));
         files.insert(entry_key, Arc::from(bytes));
     }
-    log::info!("mounted {} files from the archive", files.len());
+    // What an earlier visit kept of what it wrote, over the archive's.
+    let mut kept = 0;
+    if let Some(store) = storage() {
+        for i in 0..store.length().unwrap_or(0) {
+            let Some(name) = store.key(i).ok().flatten() else { continue };
+            let Some(key) = name.strip_prefix(PREFIX) else { continue };
+            let Some(text) = store.get_item(&name).ok().flatten() else { continue };
+            let bytes: Vec<u8> = text
+                .chars()
+                .filter_map(|c| u8::try_from(c as u32).ok())
+                .collect();
+            add_dirs(&mut dirs, parent(key));
+            files.insert(key.to_string(), Arc::from(bytes));
+            kept += 1;
+        }
+    }
+    log::info!("mounted {} files from the archive, {kept} kept from an earlier visit", files.len());
     *FILES.write().unwrap() = Some(files);
     *DIRS.write().unwrap() = Some(dirs);
     Ok(())

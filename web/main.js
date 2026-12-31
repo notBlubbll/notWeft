@@ -1,4 +1,4 @@
-import init, { prepare, start } from './pkg/weft_web_app.js';
+import init, { prepare, start, mark_settings } from './pkg/weft_web_app.js';
 
 const overlay = document.getElementById('overlay');
 const play = document.getElementById('play');
@@ -36,6 +36,8 @@ play.addEventListener('click', async () => {
   showStatus('Loading...');
   try {
     await init({ module_or_path: './pkg/weft_web_app_bg.wasm' });
+    // For tests from the page's console.
+    window.weft = { mark_settings };
     showStatus('Waiting for the graphics card...');
     await prepare();
     showStatus('Starting...');

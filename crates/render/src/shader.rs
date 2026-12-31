@@ -41,8 +41,9 @@ impl std::fmt::Display for ShaderError {
 impl Shader {
     /// `name` only shows up in error messages.
     pub fn from_wgsl(name: &str, source: &str) -> Result<Shader, ShaderError> {
-        let full = format!("{}\n{}", crate::PRELUDE, source);
-        let prelude_lines = crate::PRELUDE.lines().count() + 1;
+        let prelude = crate::prelude();
+        let full = format!("{prelude}\n{source}");
+        let prelude_lines = prelude.lines().count() + 1;
         let module = naga::front::wgsl::parse_str(&full).map_err(|e| {
             let msg = e.emit_to_string(&full);
             ShaderError(format!("{name}: {} (line numbers include {prelude_lines} prelude lines)", msg))

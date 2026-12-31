@@ -78,7 +78,9 @@ fn layered_prelude() -> String {
     for k in 0..LAYER_CLASSES {
         s.push_str(&format!("@group(0) @binding({k}) var wtbl_{k}: texture_2d_array<f32>;\n"));
     }
+    // The entries: where each texture is, and how big it is (see `shader::accessors`).
     s.push_str(&format!("@group(0) @binding({LAYER_CLASSES}) var wtbl_entry: texture_2d<u32>;\n"));
+    s.push_str(&format!("@group(0) @binding({LAYER_EXTENT_BINDING}) var wtbl_extent: texture_2d<u32>;\n"));
     for (i, name) in SAMPLERS.iter().enumerate() {
         s.push_str(&format!("@group(0) @binding({}) var {name}: sampler;\n", LAYER_CLASSES + 1 + i as u32));
     }
@@ -175,6 +177,11 @@ pub fn texture_table() -> u32 {
 /// textures at once (wgpu's browser backends, see [`set_texture_layers`]): this many array
 /// textures, whose layers shaders find through an entries buffer. The first is the blank.
 pub const LAYER_CLASSES: u32 = 16;
+
+/// With textures as layers, the binding of each texture's own size (`width | height << 16`, an
+/// entry per texture as the entries have): a layer may be larger than its texture, and shaders
+/// scale coordinates to the texture's.
+pub const LAYER_EXTENT_BINDING: u32 = 22;
 
 static LAYERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

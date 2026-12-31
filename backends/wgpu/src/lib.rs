@@ -29,6 +29,9 @@ struct Mirror {
     host: bool,
     dirty: bool,
     staging: [Option<wgpu::Buffer>; FRAMES],
+    /// Where a slot's staging is still mapped, its mapping not yet done: a browser's callbacks
+    /// only run between frames. Nothing is copied into it until it has been read.
+    pending: [bool; FRAMES],
 }
 
 struct Buffer {
@@ -107,28 +110,36 @@ impl Table {
 }
 
 /// Textures as layers of array textures, for a GPU that binds few at once (a browser's, see
-/// `weft_render::set_texture_layers`): those of one size, format and mip count are the layers
-/// of one array texture, a class; shaders find them through the entries buffer. Each texture is
-/// still its own: its layer has its size and its mips.
+/// `weft_render::set_texture_layers`): those of one format and mip count near one size in the
+/// layers of one array texture, a class; shaders find them through the entries buffer. Each
+/// texture is still its own: its layer has at least its size and its mips, and its entry says
+/// how big it is there.
 struct Layers {
     /// Class 0 is the blank: one layer of nothing, where every texture without a place is.
     classes: Vec<Option<Class>>,
     blank: wgpu::TextureView,
     /// The blank as one layer: what a texture without a place is drawn as, when drawn into.
     blank_layer: wgpu::TextureView,
-    /// Which layer of which class a texture is: an entry per texture, a texel each, in a texture,
-    /// as a GPU may not let the vertex stage read a buffer.
+    /// Which layer of which class a texture is: an entry per texture, a texel each, in a
+    /// texture, as a GPU may not let the vertex stage read a buffer.
     entries: wgpu::Texture,
     entry_view: wgpu::TextureView,
-    /// The entries as last written: `class << 16 | layer`.
+    /// Each texture's own size, the same way: a layer may be larger than its texture.
+    extent: wgpu::Texture,
+    extent_view: wgpu::TextureView,
+    /// The entries as last written: `class << 16 | layer`, and each texture's own
+    /// `width | height << 16`.
     table: Vec<u32>,
+    sizes: Vec<u32>,
     free: Vec<u32>,
     /// Layers a class holds at most: the device's limit on a texture's third dimension.
     limit: u32,
     /// Textures that found no place, and are drawn as the blank.
     misses: u32,
-    /// What those were, for the log.
-    missed: Vec<String>,
+    /// What those were, for the log: each kind once, with how many.
+    missed: Vec<(String, u32)>,
+    /// Misses as last reported.
+    reported: u32,
     /// Entries of the table given out so far: the table itself is made whole, up front.
     used: u32,
     /// The class the last texture drawn into of a size took: the next one takes another, as a
@@ -151,8 +162,9 @@ struct Class {
 }
 
 impl Layers {
-    /// What one class holds at most, in bytes: a browser's memory is not the desktop's.
-    const BUDGET: u64 = 32 << 20;
+    /// What one class holds at most, in bytes: a browser's memory is not the desktop's, but a
+    /// class is made whole up front, so it must hold what the game loads into one.
+    const BUDGET: u64 = 64 << 20;
 
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Layers {
         let blank = device.create_texture(&wgpu::TextureDescriptor {
@@ -197,6 +209,24 @@ impl Layers {
             view_formats: &[],
         });
         let entry_view = entries.create_view(&Default::default());
+        // Each texture's own size, alongside: see `write_row`.
+        let extent = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("texture extents"),
+            size: wgpu::Extent3d { width: Self::ENTRY_ROW, height: MAX_TEXTURES / Self::ENTRY_ROW, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let extent_view = extent.create_view(&Default::default());
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &extent, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &vec![0u8; MAX_TEXTURES as usize * 4],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(Self::ENTRY_ROW * 4), rows_per_image: None },
+            wgpu::Extent3d { width: Self::ENTRY_ROW, height: MAX_TEXTURES / Self::ENTRY_ROW, depth_or_array_layers: 1 },
+        );
         // Every entry is the blank's until a texture takes it.
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &entries, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -213,33 +243,59 @@ impl Layers {
             blank_layer,
             entries,
             entry_view,
+            extent,
+            extent_view,
             table: vec![0; MAX_TEXTURES as usize],
+            sizes: vec![0; MAX_TEXTURES as usize],
             free: Vec::new(),
             limit: device.limits().max_texture_dimension_2d,
             misses: 0,
             missed: Vec::new(),
+            reported: 0,
             used: 0,
             last_target: Default::default(),
         }
     }
 
-    /// Entries per row of the entries texture, and so per copy: a row is 1,024 bytes.
+    /// Entries per row of the entries texture, and so per copy: a row is 2,048 bytes.
     const ENTRY_ROW: u32 = 256;
 
-    /// A class for textures of `desc`'s size: as many layers as the budget, and the device, hold.
-    fn class(device: &wgpu::Device, desc: &TextureDesc, format: wgpu::TextureFormat, limit: u32) -> Class {
-        let target = desc.render_target;
-        let bytes: u64 = (0..desc.mips)
-            .map(|m| u64::from((desc.width >> m).max(1)) * u64::from((desc.height >> m).max(1)))
+    /// The size of a texture's layer. One the game draws into keeps its own size, which the
+    /// passes into it fit; any other up to 2048 a side shares a class with everything else whose
+    /// longer edge rounds up to the same power of two (16 at least): each sits at the top-left
+    /// of its layer, which shaders scale coordinates to (see `shader::accessors`). A browser
+    /// binds few classes at once, so fewer shapes means the game's textures fit them.
+    fn layer_size(desc: &TextureDesc) -> (u32, u32) {
+        let long = desc.width.max(desc.height);
+        if desc.render_target || long > 2048 {
+            (desc.width, desc.height)
+        } else {
+            let side = long.next_power_of_two().max(16);
+            (side, side)
+        }
+    }
+
+    /// A class whose layers are `width` by `height`: as many as the budget, and the device, hold.
+    fn class(
+        device: &wgpu::Device,
+        (width, height): (u32, u32),
+        bytes_per_pixel: u32,
+        mips: u32,
+        target: bool,
+        format: wgpu::TextureFormat,
+        limit: u32,
+    ) -> Class {
+        let bytes: u64 = (0..mips)
+            .map(|m| u64::from((width >> m).max(1)) * u64::from((height >> m).max(1)))
             .sum::<u64>()
-            * u64::from(desc.format.bytes_per_pixel());
+            * u64::from(bytes_per_pixel);
         // 2,048 layers is what WebGL2 guarantees and WebGPU's default: a device's own limit may
         // say more (a browser's reports 16,384) while its array textures hold fewer.
         let capacity = (Self::BUDGET / bytes).clamp(1, u64::from(limit.min(2048))) as u32;
         let raw = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("textures of one size"),
-            size: wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: capacity },
-            mip_level_count: desc.mips,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: capacity },
+            mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -247,19 +303,26 @@ impl Layers {
             view_formats: &[],
         });
         let view = raw.create_view(&Default::default());
-        Class { view, width: desc.width, height: desc.height, mips: desc.mips, format, capacity, next: 0, free: Vec::new(), target, raw }
+        Class { view, width, height, mips, format, capacity, next: 0, free: Vec::new(), target, raw }
     }
 
     /// The blank, for a texture that found no place: counted, with what it was.
     fn blank(&mut self, desc: &TextureDesc, format: wgpu::TextureFormat, why: &str) -> (wgpu::Texture, wgpu::TextureView, u32, u32) {
         self.misses += 1;
-        self.missed.push(format!(
+        let kind = format!(
             "{why}: {}x{} mips {} {format:?}{}",
             desc.width,
             desc.height,
             desc.mips,
             if desc.render_target { " target" } else { "" }
-        ));
+        );
+        // Kinds are kept for the log, a few: beyond those only the count.
+        let room = self.missed.len() < 64;
+        match self.missed.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => *n += 1,
+            None if room => self.missed.push((kind, 1)),
+            None => {}
+        }
         (self.classes[0].as_ref().unwrap().raw.clone(), self.blank_layer.clone(), 0, 0)
     }
 
@@ -280,9 +343,10 @@ impl Layers {
         // Textures the game draws into are a class of their own from those it reads, and take
         // turns between two, as a pass can't read the class of the texture it draws into.
         let target = desc.render_target;
-        let same = |c: &Class| (c.width, c.height, c.mips, c.format, c.target) == (desc.width, desc.height, desc.mips, format, target);
+        let (width, height) = Self::layer_size(desc);
+        let same = |c: &Class| (c.width, c.height, c.mips, c.format, c.target) == (width, height, desc.mips, format, target);
         let room = |c: &Class| !c.free.is_empty() || c.next < c.capacity;
-        let key = (desc.width, desc.height, desc.mips, format);
+        let key = (width, height, desc.mips, format);
         let last = if target { self.last_target.get(&key).copied() } else { None };
         let class = if let Some(class) = self
             .classes
@@ -299,7 +363,7 @@ impl Layers {
             }) {
             class
         } else if let Some(free) = self.classes.iter().position(Option::is_none) {
-            let class = Self::class(device, desc, format, self.limit);
+            let class = Self::class(device, (width, height), desc.format.bytes_per_pixel(), desc.mips, target, format, self.limit);
             self.classes[free] = Some(class);
             free
         } else {
@@ -325,6 +389,7 @@ impl Layers {
             None => return self.blank(desc, format, "no entry"),
         };
         self.table[entry as usize] = ((class as u32) << 16) | layer;
+        self.sizes[entry as usize] = desc.width | desc.height << 16;
         if target {
             self.last_target.insert(key, class);
         }
@@ -365,6 +430,10 @@ impl Layers {
                 resource: wgpu::BindingResource::Sampler(s),
             });
         }
+        entries.push(wgpu::BindGroupEntry {
+            binding: weft_render::LAYER_EXTENT_BINDING,
+            resource: wgpu::BindingResource::TextureView(&self.extent_view),
+        });
         if let Some(raw) = immediates {
             entries.push(wgpu::BindGroupEntry {
                 binding: weft_render::IMMEDIATE_BINDING,
@@ -384,6 +453,7 @@ impl Layers {
         }
         let (class, layer) = (e >> 16, e & 0xffff);
         self.table[entry as usize] = 0;
+        self.sizes[entry as usize] = 0;
         self.write_row(queue, entry);
         self.free.push(entry);
         if class != 0 {
@@ -395,23 +465,40 @@ impl Layers {
         }
     }
 
-    /// Writes the row of the entries texture an entry is in.
+    /// Writes the row of the entries texture an entry is in, and of the sizes'.
     fn write_row(&self, queue: &wgpu::Queue, entry: u32) {
+        fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, row: u32, bytes: Vec<u8>) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: row, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(Layers::ENTRY_ROW * 4), rows_per_image: None },
+                wgpu::Extent3d { width: Layers::ENTRY_ROW, height: 1, depth_or_array_layers: 1 },
+            );
+        }
         let row = entry >> 8;
-        let bytes: Vec<u8> = self.table[row as usize * Self::ENTRY_ROW as usize..(row as usize + 1) * Self::ENTRY_ROW as usize]
-            .iter()
-            .flat_map(|e| e.to_le_bytes())
-            .collect();
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.entries,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: row, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &bytes,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(Self::ENTRY_ROW * 4), rows_per_image: None },
-            wgpu::Extent3d { width: Self::ENTRY_ROW, height: 1, depth_or_array_layers: 1 },
+        let (a, b) = (row as usize * Self::ENTRY_ROW as usize, (row as usize + 1) * Self::ENTRY_ROW as usize);
+        write(
+            queue,
+            &self.entries,
+            row,
+            self.table[a..b]
+                .iter()
+                .flat_map(|e| e.to_le_bytes())
+                .collect(),
+        );
+        write(
+            queue,
+            &self.extent,
+            row,
+            self.sizes[a..b]
+                .iter()
+                .flat_map(|e| e.to_le_bytes())
+                .collect(),
         );
     }
 }
@@ -852,6 +939,19 @@ impl WgpuBackend {
                 count: None,
             });
         }
+        if weft_render::texture_layers() {
+            // Each texture's own size, where a layer may be larger than its texture.
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: weft_render::LAYER_EXTENT_BINDING,
+                visibility: all,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
         if weft_render::software_immediates() {
             // Where the GPU has no immediates, they are a buffer each draw's values are written to.
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -1086,20 +1186,27 @@ impl WgpuBackend {
         if maps.iter().any(|m| !m.1.load(Ordering::Acquire)) || times.as_ref().is_some_and(|t| !t.load(Ordering::Acquire)) {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
-        for (id, done) in maps {
-            let Some(Some(Buffer { mirror: Some(m), .. })) = self.buffers.items.get_mut(id as usize) else { continue };
-            let Some(s) = m.staging[slot].as_ref() else { continue };
-            // A desktop's mapping is done by now. A browser's callbacks only run between
-            // frames, so there one may still be on its way: the buffer is let go either way,
-            // or the next frame would find it mapped.
-            if done.load(Ordering::Acquire)
-                && let Ok(view) = s.slice(..).get_mapped_range()
-            {
-                let n = m.bytes.len();
-                m.bytes.copy_from_slice(&view[..n]);
-            }
-            s.unmap();
-        }
+        // A copy still being read (a browser's mapping only finishes between frames) waits:
+        // a mapped buffer can't go into this frame.
+        let again: Vec<(u32, Arc<AtomicBool>)> = maps
+            .into_iter()
+            .filter_map(|(id, done)| {
+                let Some(Some(Buffer { mirror: Some(m), .. })) = self.buffers.items.get_mut(id as usize) else { return None };
+                let s = m.staging[slot].as_ref()?;
+                if !done.load(Ordering::Acquire) {
+                    m.pending[slot] = true;
+                    return Some((id, done));
+                }
+                if let Ok(view) = s.slice(..).get_mapped_range() {
+                    let n = m.bytes.len();
+                    m.bytes.copy_from_slice(&view[..n]);
+                }
+                s.unmap();
+                m.pending[slot] = false;
+                None
+            })
+            .collect();
+        frame.maps = again;
         if let (Some(t), Some(done)) = (&self.timer, times) {
             let read = &t.read[slot];
             if done.load(Ordering::Acquire)
@@ -1477,6 +1584,7 @@ impl Backend for WgpuBackend {
             host: usage & usage::HOST != 0,
             dirty: false,
             staging: Default::default(),
+            pending: [false; FRAMES],
         });
         BufferId(self.buffers.insert(Buffer { raw, mirror }))
     }
@@ -1767,28 +1875,37 @@ impl Backend for WgpuBackend {
         let first_query = slot as u32 * MAX_MARKS;
         // Uploads went ahead of the encoder: they take no time here.
         let mut marks = 0;
-        // Once, where the textures went: a browser's GPU binds few at once.
-        if self.frame_no == 3
-            && let Some(layers) = &self.layers
-        {
-            for (k, class) in layers
-                .classes
-                .iter()
-                .enumerate()
-                .filter_map(|(k, c)| c.as_ref().map(|c| (k, c)))
-            {
-                log::info!(
-                    "texture class {k}: {}x{} mips {} {:?} capacity {} taken {}{}",
-                    class.width,
-                    class.height,
-                    class.mips,
-                    class.format,
-                    class.capacity,
-                    class.next,
-                    if class.target { " (drawn into)" } else { "" }
-                );
+        // Once, where the textures went: a browser's GPU binds few at once. And as more go
+        // without a place later on, each kind with its count, now and then.
+        if let Some(layers) = &mut self.layers {
+            if self.frame_no == 3 {
+                for (k, class) in layers
+                    .classes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, c)| c.as_ref().map(|c| (k, c)))
+                {
+                    log::info!(
+                        "texture class {k}: {}x{} mips {} {:?} capacity {} taken {}{}",
+                        class.width,
+                        class.height,
+                        class.mips,
+                        class.format,
+                        class.capacity,
+                        class.next,
+                        if class.target { " (drawn into)" } else { "" }
+                    );
+                }
             }
-            log::info!("textures without a place: {}", layers.missed.join(", "));
+            if layers.misses != layers.reported && (self.frame_no == 3 || self.frame_no % 240 == 0) {
+                layers.reported = layers.misses;
+                let kinds: Vec<String> = layers
+                    .missed
+                    .iter()
+                    .map(|(k, n)| format!("{n} of {k}"))
+                    .collect();
+                log::warn!("textures without a place: {}{}", layers.misses, kinds.join("; "));
+            }
         }
         if let Some(t) = &self.timer {
             enc.write_timestamp(&t.queries, first_query);
@@ -2040,6 +2157,10 @@ impl Backend for WgpuBackend {
         for &id in &read_back {
             let device = &self.device;
             let Buffer { raw, mirror: Some(m) } = self.buffers.get_mut(id) else { continue };
+            // Still mapped from a copy not read yet.
+            if m.pending[slot] {
+                continue;
+            }
             let s = m.staging[slot].get_or_insert_with(|| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("readback"),
@@ -2088,6 +2209,7 @@ impl Backend for WgpuBackend {
         for id in read_back {
             if let Buffer { mirror: Some(m), .. } = self.buffers.get(id)
                 && let Some(s) = &m.staging[slot]
+                && !m.pending[slot]
             {
                 maps.push((id, mapped(s)));
             }
@@ -2096,7 +2218,8 @@ impl Backend for WgpuBackend {
         let frame = &mut self.frames[slot];
         frame.submission = Some(submission);
         frame.waited = false;
-        frame.maps = maps;
+        // Copies still waiting from before stay on the list: they are read when they are done.
+        frame.maps.extend(maps);
         frame.marks = marks;
         frame.times = times;
         self.queue.present(surface);

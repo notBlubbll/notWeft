@@ -189,21 +189,31 @@ fn layered(source: &str, name: &str) -> Result<(String, [bool; 3]), ShaderError>
 }
 
 /// The functions that find a texture's layer and sample it, for the forms a shader uses. Class
-/// 0 is the blank, which every texture without a place is: nothing else samples it.
+/// 0 is the blank, which every texture without a place is: nothing else samples it. An entry
+/// says where a texture is (`x`: class and layer) and how big it is (`y`: width and height): a
+/// layer may be larger, as textures of near one size share a class, so coordinates, and their
+/// derivatives, are scaled to the texture's own size.
 fn accessors(used: [bool; 3]) -> String {
     let mut s = String::new();
-    for (form, args, extra) in [(0, "level: f32", ", level"), (1, "ddx: vec2<f32>, ddy: vec2<f32>", ", ddx, ddy")] {
+    for (form, args, extra) in [(0, "level: f32", ", level"), (1, "ddx: vec2<f32>, ddy: vec2<f32>", ", ddx * own, ddy * own")] {
         if !used[form] {
             continue;
         }
         let builtin = SAMPLING[form];
         s.push_str(&format!(
             "fn wtbl_{builtin}(i: u32, s: sampler, coords: vec2<f32>, {args}) -> vec4<f32> {{\n\
-             \x20   let e = textureLoad(wtbl_entry, vec2<i32>(i32(i & 255u), i32(i >> 8u)), 0).r;\n\
+             \x20   let at = vec2<i32>(i32(i & 255u), i32(i >> 8u));\n\
+             \x20   let e = textureLoad(wtbl_entry, at, 0).r;\n\
+             \x20   let size = textureLoad(wtbl_extent, at, 0).r;\n\
              \x20   switch (e >> 16) {{\n"
         ));
         for k in 1..crate::LAYER_CLASSES {
-            s.push_str(&format!("        case {k}u: {{ return {builtin}(wtbl_{k}, s, coords, e & 0xffffu{extra}); }}\n"));
+            s.push_str(&format!(
+                "        case {k}u: {{\n\
+                 \x20           let own = vec2<f32>(f32(size & 0xffffu), f32(size >> 16u)) / vec2<f32>(textureDimensions(wtbl_{k}));\n\
+                 \x20           return {builtin}(wtbl_{k}, s, coords * own, e & 0xffffu{extra});\n\
+                 \x20       }}\n"
+            ));
         }
         s.push_str("        default: { return vec4<f32>(0.0); }\n    }\n}\n");
     }

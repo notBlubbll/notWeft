@@ -21,7 +21,10 @@ lz4_flex.workspace = true
 png.workspace = true
 rustc-hash.workspace = true
 iroh.workspace = true
-tokio.workspace = true
+# Without `net` and `rt-multi-thread`: a plain wasm target has no sockets (mio refuses it) and no
+# threads (tokio refuses it) for them, so both are added back for every other target at the end of
+# this file.
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "time", "io-util"] }
 zip.workspace = true
 kira.workspace = true
 serde.workspace = true
@@ -30,7 +33,12 @@ reqwest.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
 sha2.workspace = true
+
+# mimalloc's C library needs a compiler that can build for wasm; a browser takes the system allocator.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc.workspace = true
+# Where there are sockets and threads, tokio's `net` and `rt-multi-thread` are back.
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
 
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
@@ -48,5 +56,6 @@ libc.workspace = true
 jni = "0.22.4"
 winit = { workspace = true, features = ["android-native-activity"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# Not on wasm either: arboard has no platform module for it (the engine's clipboard has none there).
+[target.'cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))'.dependencies]
 arboard.workspace = true

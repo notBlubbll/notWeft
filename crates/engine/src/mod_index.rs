@@ -143,7 +143,14 @@ pub fn changed() -> bool {
     CHANGED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// reqwest's blocking client needs a native target: a browser fetches through its own.
+#[cfg(target_arch = "wasm32")]
+fn client() -> Result<(), String> {
+    Err("the mod catalog needs a desktop build".into())
+}
+
 /// The certificates come with the game: a phone has none Rust can read without Java.
+#[cfg(not(target_arch = "wasm32"))]
 fn client() -> Result<reqwest::blocking::Client, String> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -160,6 +167,14 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+/// reqwest's blocking client needs a native target: a browser fetches through its own.
+#[cfg(target_arch = "wasm32")]
+fn get(_url: &str) -> Result<Vec<u8>, String> {
+    client()?;
+    Err("the mod catalog needs a desktop build".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn get(url: &str) -> Result<Vec<u8>, String> {
     let r = client()?
         .get(url)

@@ -73,7 +73,11 @@ static ALLOC_BYTES: Counter = Counter::new();
 /// `alloc` channel is on.
 pub struct CountingAlloc;
 
+#[cfg(not(target_arch = "wasm32"))]
 static INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
+/// mimalloc's C library needs a compiler that can build for wasm; a browser takes the system one.
+#[cfg(target_arch = "wasm32")]
+static INNER: std::alloc::System = std::alloc::System;
 
 unsafe impl GlobalAlloc for CountingAlloc {
     #[inline]

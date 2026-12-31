@@ -1,0 +1,18 @@
+[package]
+name = "weft_web_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+weft_engine.workspace = true
+weft_web = { path = "../../backends/web" }
+weft_render.workspace = true
+weft_noise.workspace = true
+log.workspace = true
+zip.workspace = true
+wasm-bindgen = "0.2.129"
+console_error_panic_hook = "0.1"

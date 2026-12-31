@@ -7,4 +7,4 @@ license.workspace = true
 [dependencies]
 weft_render.workspace = true
 weft_wgpu = { path = "../wgpu" }
-wgpu = { workspace = true, features = ["gles", "webgl", "webgpu"] }
+wgpu = { workspace = true, features = ["gles", "webgl", "webgpu", "fragile-send-sync-non-atomic-wasm"] }

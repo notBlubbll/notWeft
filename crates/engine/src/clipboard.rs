@@ -1,7 +1,8 @@
-#[cfg(not(target_os = "android"))]
+/// The system's clipboard; arboard has no platform for a plain wasm target (see `none` below).
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub use system::{get, set};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 mod system {
     use arboard::Clipboard;
     use std::sync::{Mutex, OnceLock};
@@ -28,6 +29,23 @@ mod system {
             .and_then(|c| c.lock().ok())
             .map(|mut c| c.set_text(text).is_ok())
             .unwrap_or(false)
+    }
+}
+
+/// A browser's clipboard is the page's to give (a paste needs a gesture), so none is read here.
+#[cfg(all(not(target_os = "android"), target_arch = "wasm32"))]
+pub use none::{get, set};
+
+#[cfg(all(not(target_os = "android"), target_arch = "wasm32"))]
+mod none {
+    /// Nothing to paste.
+    pub fn get() -> Option<String> {
+        None
+    }
+
+    /// Copied nowhere.
+    pub fn set(_text: &str) -> bool {
+        false
     }
 }
 

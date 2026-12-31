@@ -23,9 +23,14 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("net")
+        // A plain wasm build has no threads (`rt-multi-thread` is off for it, see Cargo.toml).
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        #[cfg(target_arch = "wasm32")]
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.worker_threads(2).thread_name("net");
+        builder
             .enable_all()
             .build()
             .expect("tokio runtime")
@@ -214,8 +219,15 @@ fn with_port(address: &str, port: u16) -> String {
     }
 }
 
+/// A browser has no sockets for tokio's `net`.
+#[cfg(target_arch = "wasm32")]
+async fn ask_ticket(_address: &str, _port: u16) -> Result<EndpointAddr, String> {
+    Err("address tickets need a desktop build".into())
+}
+
 /// Asks what is at an address for its ticket, and tries that very address first: what it says
 /// of itself may be private addresses behind a router.
+#[cfg(not(target_arch = "wasm32"))]
 async fn ask_ticket(address: &str, port: u16) -> Result<EndpointAddr, String> {
     use tokio::io::AsyncReadExt;
     let target = with_port(address, port);
@@ -323,7 +335,15 @@ async fn accept_players(ep: Endpoint, connect: crossbeam_channel::Sender<ServerC
     }
 }
 
+/// A browser has no sockets for tokio's `net`.
+#[cfg(target_arch = "wasm32")]
+async fn serve_ticket(_ep: Endpoint, port: u16) {
+    log::info!("port {port}: no sockets in a browser; only tickets will reach this game");
+    std::future::pending::<()>().await;
+}
+
 /// Tells whoever connects the ticket, as it is at that moment.
+#[cfg(not(target_arch = "wasm32"))]
 async fn serve_ticket(ep: Endpoint, port: u16) {
     use tokio::io::AsyncWriteExt;
     let listener = match tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await {

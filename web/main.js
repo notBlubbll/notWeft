@@ -24,21 +24,36 @@ function gameCanvas() {
   return host.querySelector('canvas') || document.querySelector('canvas');
 }
 
+// Browsers grant the pointer lock to a page that holds it already or is inside a click; the game
+// asks for it when it is played, from its own frame, which is neither. So the page takes the lock
+// once, to be granted it later, and gives it straight back so the menu keeps its cursor.
+let primed = false;
+
+function primePointerLock(canvas) {
+  if (primed || !canvas.requestPointerLock || /[?&]nolock=1(&|$)/.test(location.search)) return;
+  const locked = () => {
+    document.removeEventListener('pointerlockchange', locked);
+    primed = true;
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+  };
+  document.addEventListener('pointerlockchange', locked);
+  try {
+    const pending = canvas.requestPointerLock();
+    // Browsers that return a promise refuse the lock once the click's gesture has run out, which
+    // it has by the time the game has started: the next click on the canvas tries again.
+    if (pending && typeof pending.catch === 'function') pending.catch(() => document.removeEventListener('pointerlockchange', locked));
+  } catch (_) {
+    // Older browsers throw instead.
+    document.removeEventListener('pointerlockchange', locked);
+  }
+}
+
 function focusCanvas() {
   const canvas = gameCanvas();
   if (!canvas) return;
   canvas.setAttribute('tabindex', '0');
   canvas.focus();
-  if (canvas.requestPointerLock) {
-    try {
-      const pending = canvas.requestPointerLock();
-      // Browsers that return a promise refuse the lock once the click's gesture has run out,
-      // which it has by the time the game has started: the next click on the canvas asks again.
-      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-    } catch (_) {
-      // Older browsers throw instead.
-    }
-  }
+  primePointerLock(canvas);
 }
 
 play.addEventListener('click', async () => {

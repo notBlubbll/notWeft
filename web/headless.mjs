@@ -73,18 +73,42 @@ try {
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Page.navigate', { url });
+  // `CLICK=x,y` (after `CLICKS=seconds` from the start) clicks there, as a person would.
+  const click = process.env.CLICK && process.env.CLICK.split(',').map(Number);
+  if (process.env.HOVER) {
+    // Just move the pointer there: the menu highlights what it hovers.
+    const [x, y] = process.env.HOVER.split(',').map(Number);
+    await sleep(Number(process.env.CLICKS || 12) * 1000);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await sleep(1500);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + 1, y: y + 1 });
+  }
+  if (click) {
+    await sleep(Number(process.env.CLICKS || 12) * 1000);
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, x: click[0], y: click[1], button: 'left', clickCount: 1 });
+    }
+  }
   // `PAINT=<css>` (a `body { ... }` rule) tells a transparent canvas from one a capture can't see.
-  if (process.env.PAINT) {
+  if (process.env.PAINT || process.env.EVAL) {
     await send('Runtime.evaluate', {
-      expression: `(async () => { for (let i = 0; i < 200; i++) { const s = document.getElementById('status'); if (s) { s.textContent = 'paint test'; const c = document.createElement('style'); c.textContent = ${JSON.stringify(process.env.PAINT)}; document.head.appendChild(c); return; } await new Promise(r => setTimeout(r, 100)); } })()`,
+      expression: `(async () => { for (let i = 0; i < 200; i++) { const s = document.getElementById('status'); if (s) { const c = document.createElement('style'); c.textContent = ${JSON.stringify(process.env.PAINT || '')}; document.head.appendChild(c); ${process.env.EVAL || ''} return; } await new Promise(r => setTimeout(r, 100)); } })()`,
       awaitPromise: true,
     });
+  }
+  if (process.env.REPORT) {
+    // Printed at the end: `REPORT=<expression>`, for what the page saw of the input.
+    process.env.REPORT = process.env.REPORT;
   }
   await sleep(Number(seconds) * 1000);
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(out, Buffer.from(shot.data, 'base64'));
   const title = await send('Runtime.evaluate', { expression: 'document.querySelector("canvas") ? document.querySelector("canvas").width + "x" + document.querySelector("canvas").height + " " + (document.getElementById("status") || {textContent: ""}).textContent : "no canvas"', returnByValue: true });
   console.log(`saved ${out}; canvas/status: ${title.result.value}`);
+  if (process.env.REPORT) {
+    const report = await send('Runtime.evaluate', { expression: process.env.REPORT, returnByValue: true });
+    console.log(`report: ${JSON.stringify(report.result.value)}`);
+  }
 } finally {
   browser.kill();
 }

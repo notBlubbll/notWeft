@@ -1013,7 +1013,7 @@ pub fn recipe_slot(
                         .requests
                         .push(Request::Open(Box::new(ItemList { tag: Some(t), ..Default::default() }))),
                     None => {
-                        let i = shown[(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) as usize) % shown.len()];
+                        let i = shown[(crate::saves::now_secs() as usize) % shown.len()];
                         ctx.requests
                             .push(Request::Open(Box::new(RecipeView::item(i, false))));
                     }
@@ -1022,9 +1022,7 @@ pub fn recipe_slot(
                     let list = items.clone();
                     ui.add(
                         Kind::Item {
-                            bind: Box::new(move |_: &Ctx| {
-                                (list[(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) as usize) % list.len()], count)
-                            }),
+                            bind: Box::new(move |_: &Ctx| (list[(crate::saves::now_secs() as usize) % list.len()], count)),
                             last: (items[0], count),
                         },
                         Style::default().size(16.0, 16.0),

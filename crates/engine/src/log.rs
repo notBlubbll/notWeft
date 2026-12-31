@@ -319,11 +319,7 @@ pub fn stamp(unix: u64) -> String {
 }
 
 pub fn now_stamp() -> String {
-    stamp(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
-    )
+    stamp(crate::saves::now_secs())
 }
 
 #[cfg(windows)]

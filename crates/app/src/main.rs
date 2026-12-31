@@ -18,7 +18,15 @@ fn wgpu(desc: &BackendDesc) -> Result<Box<dyn Backend>, Error> {
     Ok(Box::new(weft_wgpu::WgpuBackend::new(desc)?))
 }
 
-const RENDERERS: weft_engine::Renderers = &[("vulkan", vulkan), ("wgpu", wgpu)];
+fn dx12(desc: &BackendDesc) -> Result<Box<dyn Backend>, Error> {
+    weft_dx12::Dx12Backend::new(desc)
+}
+
+fn web(desc: &BackendDesc) -> Result<Box<dyn Backend>, Error> {
+    weft_web::WebBackend::new(desc)
+}
+
+const RENDERERS: weft_engine::Renderers = &[("vulkan", vulkan), ("wgpu", wgpu), ("dx12", dx12), ("web", web)];
 
 /// Where `run` (and, in the source tree, `mods`) live: the working directory if it has either,
 /// otherwise the nearest folder above the executable that does (a development build runs from
@@ -59,7 +67,7 @@ options:
   --view <chunks>      view distance
   --size <WxH>         window size
   --screen <name>      open this screen at start
-  --renderer <name>    vulkan or wgpu
+  --renderer <name>    vulkan, wgpu, dx12 or web
   --legacy-lod         use the previous distant-terrain path for comparison
   --no-vsync           disable vertical sync for this run
   --gpu-debug          the graphics API's validation

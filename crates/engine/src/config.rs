@@ -434,7 +434,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:vsync", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:fps_limit", ck::INT, 0.0, 0.0, 500.0, 5.0),
         // Taken at the next start; the others are tried if it can't run.
-        number("core:renderer", ck::CHOICE, 0.0, 0.0, 1.0, 0.0).set(c::CHOICES, ["vulkan", "wgpu"].map(String::from).to_vec()),
+        number("core:renderer", ck::CHOICE, 0.0, 0.0, 3.0, 0.0)
+            .set(c::CHOICES, ["vulkan", "wgpu", "dx12", "web"].map(String::from).to_vec()),
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

@@ -1,6 +1,7 @@
 //! wgpu backend: Metal, DX12 or Vulkan through one API, for machines the Vulkan backend can't
 //! run on (macOS, drivers without Vulkan 1.3). The same model as the Vulkan backend: textures in
 //! one table (group 0), per-draw buffers in group 1, push constants as immediates.
+//! Named single-API variants live in `backends/dx12` and `backends/web`.
 //!
 //! What wgpu doesn't have is made here: buffers the CPU writes keep a copy that goes up whole when
 //! it changed, buffers it reads are copied out after the frames that used them, and the per-draw
@@ -186,6 +187,11 @@ fn wgsl(name: &str, source: &str) -> Result<naga::Module, Error> {
 
 impl WgpuBackend {
     pub fn new(desc: &BackendDesc) -> Result<WgpuBackend, Error> {
+        Self::with_backends(desc, backends())
+    }
+
+    /// The same backend on the given APIs of wgpu's only, tried in order, with no fallback to another.
+    pub fn with_backends(desc: &BackendDesc, backends: Vec<wgpu::Backends>) -> Result<WgpuBackend, Error> {
         let display = desc
             .window
             .display_handle()
@@ -197,7 +203,7 @@ impl WgpuBackend {
             .map_err(err("window handle"))?
             .as_raw();
         let mut tried = Vec::new();
-        for backends in backends() {
+        for backends in backends {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
                 // Indirect calls checked: on DX12 that is also what puts `first_instance` and

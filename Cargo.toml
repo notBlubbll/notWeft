@@ -16,6 +16,8 @@ weft_render = { path = "crates/render" }
 weft_engine = { path = "crates/engine" }
 weft_vulkan = { path = "backends/vulkan" }
 weft_wgpu = { path = "backends/wgpu" }
+weft_dx12 = { path = "backends/dx12" }
+weft_web = { path = "backends/web" }
 base_api = { path = "mods/base/api" }
 
 ash = "0.38"

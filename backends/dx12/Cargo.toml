@@ -1,0 +1,11 @@
+[package]
+name = "weft_dx12"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+weft_render.workspace = true
+weft_wgpu = { path = "../wgpu" }
+wgpu.workspace = true
+log.workspace = true

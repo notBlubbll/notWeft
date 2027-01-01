@@ -523,8 +523,7 @@ impl Screen for Pause {
 
     fn build(&mut self, ui: &mut Ui, cx: &BuildCx) {
         frame(ui, cx, "menu.paused", |ui| {
-            let resume = back_button(ui, cx, "menu.resume", &[], 200.0, |c| c.requests.push(Request::Close));
-            ui.set_id(resume, "resume_game");
+            back_button(ui, cx, "menu.resume", &[], 200.0, |c| c.requests.push(Request::Close));
             button(ui, cx, "menu.multiplayer", &[], 200.0, |c| open(c, "core:multiplayer"));
             button(ui, cx, "menu.settings", &[], 200.0, |c| open(c, "core:settings"));
             parts(ui, cx, "core:pause", "buttons");

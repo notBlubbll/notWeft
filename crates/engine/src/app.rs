@@ -13,9 +13,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, NamedKey, PhysicalKey};
-#[cfg(not(target_arch = "wasm32"))]
-use winit::window::CursorGrabMode;
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::assets::Assets;
 use crate::client::textures::GameTextures;
@@ -825,14 +823,9 @@ impl Running {
             // Into the middle first, like vanilla: a cursor left by the edge (or outside, after an
             // alt-tab) is no cursor kept in, where Windows only confines it.
             self.center_cursor();
-            self.window.set_cursor_visible(false);
             self.grab_cursor();
+            self.window.set_cursor_visible(false);
         } else {
-            #[cfg(target_arch = "wasm32")]
-            if let (Some(window), Ok(event)) = (web_sys::window(), web_sys::Event::new("weft-release")) {
-                let _ = window.dispatch_event(&event);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
             let _ = self.window.set_cursor_grab(CursorGrabMode::None);
             // A screen opening from play starts with the pointer in the middle, as vanilla's.
             if self.input.captured {
@@ -2126,20 +2119,6 @@ impl ApplicationHandler for App {
                     }
                     r.input.key_down(Key::Mouse(b));
                 } else {
-                    // Request lock inside the resume gesture, before the next
-                    // redraw runs the button callback. A quick click can start
-                    // and finish between frames, before ui.pressed is set.
-                    #[cfg(target_arch = "wasm32")]
-                    if b == 0
-                        && !r.settings.read_only
-                        && let Some((screen, ui)) = r.screens.last()
-                        && screen.name() == "core:pause"
-                        && let Some(resume) = ui.find("resume_game")
-                        && (ui.pressed == Some(resume) || r.input.pressed_button(0))
-                        && ui.hit(r.input.cursor / r.gui_scale()) == Some(resume)
-                    {
-                        r.grab_cursor();
-                    }
                     r.input.key_up(Key::Mouse(b));
                 }
             }

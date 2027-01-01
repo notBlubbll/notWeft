@@ -1288,7 +1288,7 @@ impl Client {
             hide_gui: false,
             by_face_placement: false,
             placement_preview: None,
-            first_person_model: true,
+            first_person_model: crate::settings::first_person_model(),
             hand_swing: None,
             hand_swing_off: false,
             using_off: false,

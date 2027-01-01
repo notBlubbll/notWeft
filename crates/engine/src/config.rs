@@ -301,7 +301,14 @@ pub fn load(run_dir: &Path) {
     namespaces.dedup();
     for ns in namespaces {
         let Ok(src) = crate::files::read_to_string(&file(run_dir, false, ns)) else { continue };
+        // Older browser builds wrote the full-body default even when the
+        // player never touched Profile. Start those profiles in hand view
+        // too, then honor any later choice saved by this version.
+        let legacy_web = cfg!(target_arch = "wasm32") && ns == "core" && !src.starts_with(WEB_VIEW_HEADER);
         for (_, k, v) in crate::kv::pairs(&src) {
+            if legacy_web && k == "first_person_model" {
+                continue;
+            }
             let name = format!("{ns}:{k}");
             match by_name(&name).filter(|&id| c.game.configs[id as usize].scope != scope::WORLD) {
                 Some(id) => {
@@ -324,11 +331,16 @@ fn file(run_dir: &Path, automated: bool, ns: &str) -> std::path::PathBuf {
     dir.join(format!("{ns}.txt"))
 }
 
+const WEB_VIEW_HEADER: &str = "# Web first-person view v2\n";
+
 /// Writes a namespace's settings, every one of them so players see what exists.
 pub fn save(run_dir: &Path, ns: &str) {
     let c = content();
     let (overrides, server) = (OVERRIDES.lock().unwrap().clone(), FROM_SERVER.lock().unwrap().clone());
     let mut out = String::new();
+    if cfg!(target_arch = "wasm32") && ns == "core" {
+        out.push_str(WEB_VIEW_HEADER);
+    }
     for (id, d) in c
         .game
         .configs
@@ -522,7 +534,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
         // Most cubes mods' tickets keep loaded with no player near (`Host::force_load`).
         number("core:max_forced_cubes", ck::INT, 4096.0, 0.0, 1048576.0, 1.0).set(c::SCOPE, scope::WORLD),
-        number("core:first_person_model", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:first_person_model", ck::BOOL, if web { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         number("core:show_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:skin_model", ck::CHOICE, 0.0, 0.0, 1.0, 0.0).set(c::CHOICES, ["classic", "slim"].map(String::from).to_vec()),
         number("core:occlusion_culling", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

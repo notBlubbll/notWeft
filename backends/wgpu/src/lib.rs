@@ -524,8 +524,8 @@ impl Layers {
 /// the pass binds the buffer at.
 struct Immediates {
     raw: wgpu::Buffer,
-    /// How much of each slot's region is written.
-    at: [u64; FRAMES],
+    /// Reused staging area for one frame. Queue::write_buffer copies it before returning.
+    pending: Vec<u8>,
 }
 
 /// The immediates a frame has room for.
@@ -1035,7 +1035,7 @@ impl WgpuBackend {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            at: [0; FRAMES],
+            pending: Vec::new(),
         });
         // wgpu exposes 0..1 depth on every backend. Keep reversed Z intact for
         // shadow comparisons, atmosphere reconstruction and hierarchical culling.
@@ -1167,16 +1167,15 @@ impl WgpuBackend {
         let slot = self.slot;
         let immediates = self.immediates.as_mut()?;
         let base = IMMEDIATE_REGION * slot as u64;
-        let at = immediates.at[slot];
+        let at = immediates.pending.len() as u64;
         // A binding's offset is 256 bytes aligned.
         let start = at.next_multiple_of(IMMEDIATE_SLOT);
-        if base + start + bytes.len() as u64 > IMMEDIATE_REGION * (slot as u64 + 1) {
+        if start + bytes.len() as u64 > IMMEDIATE_REGION {
             log::warn!("a frame asked for more immediates than a frame slot holds");
             return None;
         }
-        self.queue
-            .write_buffer(&immediates.raw, base + start, bytes);
-        immediates.at[slot] = start + bytes.len() as u64;
+        immediates.pending.resize(start as usize, 0);
+        immediates.pending.extend_from_slice(bytes);
         Some((base + start) as u32)
     }
 
@@ -1912,7 +1911,7 @@ impl Backend for WgpuBackend {
         }
         // The slot's last frame has read its immediates by now.
         if let Some(immediates) = &mut self.immediates {
-            immediates.at[self.slot] = 0;
+            immediates.pending.clear();
         }
         if self.dirty_surface {
             self.configure();
@@ -2274,6 +2273,13 @@ impl Backend for WgpuBackend {
             let at = slot as u64 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
             enc.resolve_query_set(&t.queries, first_query..first_query + marks, &t.resolve, at);
             enc.copy_buffer_to_buffer(&t.resolve, at, &t.read[slot], 0, marks as u64 * 8);
+        }
+        // A single WebGPU upload for every draw and compute dispatch in this frame.
+        if let Some(i) = &self.immediates
+            && !i.pending.is_empty()
+        {
+            self.queue
+                .write_buffer(&i.raw, IMMEDIATE_REGION * slot as u64, &i.pending);
         }
         let submission = self.queue.submit([enc.finish()]);
         let mapped = |b: &wgpu::Buffer| {

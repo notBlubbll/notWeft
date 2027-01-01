@@ -555,6 +555,8 @@ struct Timer {
 struct Internal {
     /// Depth into a tightly packed buffer (`Cmd::CopyDepthToBuffer`).
     depth: wgpu::ComputePipeline,
+    /// Whether the device's depth is the shaders' mapped into 0..1, which the copies undo.
+    depth_to_z: bool,
     depth_msaa: Option<wgpu::ComputePipeline>,
     /// Indirect draws past the count zeroed into `scratch`, where draws with a count don't work.
     /// With an empty group 0: its buffers are group 1, where every shader has them.
@@ -1032,8 +1034,14 @@ impl WgpuBackend {
             }),
             at: [0; FRAMES],
         });
+        // The game's shaders write depth as Vulkan's and Direct3D's: 0 at infinity and 1 at the
+        // near plane. OpenGL's clip space, and WebGPU's, has -1 and 1 there, and a device of theirs
+        // maps a shader's depth into 0..1: a copy of it gives the shader's own back, or the
+        // occlusion test would find every cube behind what the last frame drew.
+        let depth_to_z = matches!(info.backend, wgpu::Backend::Gl | wgpu::Backend::BrowserWebGpu);
         let internal = Internal {
-            depth: internal_pipeline(&device, "depth copy", DEPTH_COPY)?,
+            depth: internal_pipeline(&device, "depth copy", &depth_copy_source(depth_to_z))?,
+            depth_to_z,
             depth_msaa: None,
             compact: if count_draws {
                 None
@@ -1535,10 +1543,27 @@ const DEPTH_COPY: &str = r#"
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(depth);
     if id.x < size.x && id.y < size.y {
-        out[id.y * size.x + id.x] = textureLoad(depth, vec2<i32>(id.xy), 0);
+        out[id.y * size.x + id.x] = textureLoad(depth, vec2<i32>(id.xy), 0){to_z};
     }
 }
 "#;
+
+/// What turns a depth of OpenGL's or WebGPU's clip space back into the shader's own (see
+/// `Internal::depth_to_z`).
+const DEPTH_TO_Z: &str = " * 2.0 - 1.0";
+
+/// The depth copy for a device whose depth is (`true`) or isn't the shaders' mapped into 0..1.
+fn depth_copy_source(mapped: bool) -> String {
+    DEPTH_COPY.replace("{to_z}", if mapped { DEPTH_TO_Z } else { "" })
+}
+
+/// The multisampled depth copy (see [`weft_render::multisample_depth_source`]) for such a device.
+fn multisample_depth_source(mapped: bool) -> String {
+    let source = weft_render::multisample_depth_source(0);
+    mapped
+        .then(|| source.replace("= farthest;", "= farthest * 2.0 - 1.0;"))
+        .unwrap_or(source)
+}
 
 /// What the command list has bound, applied to a pass just before it draws or dispatches.
 #[derive(Default)]
@@ -2162,7 +2187,7 @@ impl Backend for WgpuBackend {
                     let t = self.textures.get(depth.0);
                     let pipeline = if t.desc.samples > 1 {
                         self.internal.depth_msaa.get_or_insert_with(|| {
-                            internal_pipeline(&self.device, "MSAA depth copy", &multisample_depth_source(0))
+                            internal_pipeline(&self.device, "MSAA depth copy", &multisample_depth_source(self.internal.depth_to_z))
                                 .expect("create MSAA depth copy")
                         })
                     } else {

@@ -1987,8 +1987,8 @@ impl EntityRenderer {
         }
     }
 
-    /// The first person's arms and what they hold, in a pass of their own with vanilla's fixed
-    /// 70 degree view; `boxes` holds the held items' instances at its end.
+    /// The first person's arms and what they hold, in a pass of their own.
+    /// `boxes` holds the held items' instances at its end.
     #[allow(clippy::too_many_arguments)]
     fn draw_own_hand(
         &mut self,
@@ -2009,8 +2009,15 @@ impl EntityRenderer {
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
         let item_buf = self.item_buf.map(|b| b.0);
         // The hand bobs walking even where the view doesn't (`Hand::bob`).
-        let hand_cam = Camera { fov: 70.0, bob: bob.unwrap_or(cam.bob), ..*cam };
-        let hv = Scene { view_proj: (hand_cam.proj(aspect) * hand_cam.view()).to_cols_array_2d(), sun_grid: [0.0; 4], ..*scene };
+        let web = cfg!(target_arch = "wasm32");
+        let hand_cam = Camera { fov: if web { 88.0 } else { 70.0 }, bob: bob.unwrap_or(cam.bob), ..*cam };
+        let mut projection = hand_cam.proj(aspect);
+        if web && aspect < 1.0 {
+            // Fit a square hand view against the bottom of a portrait canvas.
+            // Scale both axes equally so held blocks keep their proportions.
+            projection = Mat4::from_translation(Vec3::Y * (aspect - 1.0)) * Mat4::from_scale(Vec3::new(aspect, aspect, 1.0)) * projection;
+        }
+        let hv = Scene { view_proj: (projection * hand_cam.view()).to_cols_array_2d(), sun_grid: [0.0; 4], ..*scene };
         let hb = self.hand_views[frame.slot];
         gpu.mapped(hb)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&hv));
         self.models.begin_batch();

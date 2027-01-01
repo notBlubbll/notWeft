@@ -1244,7 +1244,7 @@ impl WgpuBackend {
         shader: &Shader,
         entries: &[&str],
         label: &str,
-    ) -> (wgpu::PipelineLayout, Option<(wgpu::BindGroupLayout, Vec<u32>)>) {
+    ) -> (wgpu::PipelineLayout, Option<(wgpu::BindGroupLayout, Vec<u32>, Vec<u32>)>) {
         let m = &shader.module;
         // Each buffer seen only by the stages that use it: a vertex stage may not write one on
         // every device.
@@ -1271,7 +1271,11 @@ impl WgpuBackend {
                 }
             }
         }
-        let entries: Vec<_> = shader
+        // A browser's WebGPU writes a buffer through one binding of a pass at most, and takes a
+        // buffer declared read-write as written, whatever the pipeline's entry point does: the
+        // layout has to say writable then. What a pass writes through two bindings all the same
+        // is the game's to give a buffer of its own (see `weft_render::writable_aliases`).
+        let bound: Vec<_> = shader
             .buffers
             .iter()
             .filter_map(|&(binding, kind)| Some((binding, kind, *used.get(&binding)?)))
@@ -1290,11 +1294,18 @@ impl WgpuBackend {
                 count: None,
             })
             .collect();
-        let group = (!entries.is_empty()).then(|| {
+        let group = (!bound.is_empty()).then(|| {
             let layout = self
                 .device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &entries });
-            (layout, entries.iter().map(|e| e.binding).collect::<Vec<_>>())
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &bound });
+            let buffers = bound.iter().map(|e| e.binding).collect::<Vec<_>>();
+            let writes = shader
+                .buffers
+                .iter()
+                .filter(|b| b.1 == BufferKind::StorageWrite && used.contains_key(&b.0))
+                .map(|b| b.0)
+                .collect();
+            (layout, buffers, writes)
         });
         let layouts = [Some(&self.table.layout), group.as_ref().map(|g| &g.0)];
         let layout = self
@@ -1327,15 +1338,17 @@ impl WgpuBackend {
         }
     }
 
-    fn add_pipeline(&mut self, kind: Kind, shader: &Shader, group: Option<(wgpu::BindGroupLayout, Vec<u32>)>, label: &str) -> PipelineId {
-        let (group, buffers) = group.unzip();
-        let buffers = buffers.unwrap_or_default();
-        let writes = shader
-            .buffers
-            .iter()
-            .filter(|b| b.1 == BufferKind::StorageWrite && buffers.contains(&b.0))
-            .map(|b| b.0)
-            .collect();
+    fn add_pipeline(
+        &mut self,
+        kind: Kind,
+        shader: &Shader,
+        group: Option<(wgpu::BindGroupLayout, Vec<u32>, Vec<u32>)>,
+        label: &str,
+    ) -> PipelineId {
+        let (group, buffers, writes) = match group {
+            Some((layout, buffers, writes)) => (Some(layout), buffers, writes),
+            None => (None, Vec::new(), Vec::new()),
+        };
         let label = label.to_string();
         PipelineId(
             self.pipelines

@@ -1910,6 +1910,10 @@ struct CubeTable {
     per_bucket: Vec<u32>,
     /// Per frame: per bucket how many draws were written and where they start, then the faces.
     buckets: Vec<(BufferId, u32)>,
+    /// Per frame: the faces' counter, where a pass may not write the buckets twice.
+    faces: Vec<(BufferId, u32)>,
+    /// Per frame: what stands in for a depth buffer there is none of yet.
+    nothing: Vec<(BufferId, u32)>,
     views: Vec<(BufferId, u32)>,
     out: Option<TableOut>,
 }
@@ -1935,6 +1939,8 @@ impl CubeTable {
             capacity: 1024,
             per_bucket: Vec::new(),
             buckets: Vec::new(),
+            faces: Vec::new(),
+            nothing: Vec::new(),
             views: Vec::new(),
             out: None,
         }
@@ -2039,7 +2045,12 @@ impl CubeTable {
         let draws = words[..n * 2]
             .chunks_exact(2)
             .fold(0u32, |sum, c| sum.saturating_add(c[0]));
-        (draws, words.get(self.faces_slot() * 2).copied().unwrap_or(0) as u64)
+        // The faces' counter: after the buckets, or in a buffer of its own.
+        let faces = match self.faces.get(slot) {
+            Some(&(c, _)) => bytemuck::cast_slice::<u8, u32>(gpu.mapped(c))[0],
+            None => words.get(self.faces_slot() * 2).copied().unwrap_or(0),
+        };
+        (draws, faces as u64)
     }
 
     /// Where the faces' counter is in the buckets: after the last bucket, at an offset any API
@@ -2089,6 +2100,14 @@ impl CubeTable {
             usage::STORAGE | usage::INDIRECT,
             "table buckets",
         );
+        // The faces' counter: after the buckets, or where a pass may not write one buffer
+        // through two bindings (this one writes the buckets), in a buffer of its own.
+        let own = !weft_render::writable_aliases();
+        let (counter, at) = if own {
+            (crate::gpu_layout::frame_buffer(gpu, &mut self.faces, slot, 1, 8, usage::STORAGE, "faces drawn"), 0)
+        } else {
+            (buckets, faces)
+        };
         {
             let words: &mut [u32] = bytemuck::cast_slice_mut(gpu.mapped(buckets));
             let mut base = 0;
@@ -2097,8 +2116,8 @@ impl CubeTable {
                 words[id * 2 + 1] = base;
                 base += n * if id & 4 == 0 { DRAWS_PER_FACES } else { 1 };
             }
-            words[faces * 2] = 0;
         }
+        bytemuck::cast_slice_mut::<u8, u32>(gpu.mapped(counter))[at * 2] = 0;
         use crate::gpu_layout::bind::occlusion as b;
         list.push(Cmd::Barrier);
         list.pipeline(pipe);
@@ -2107,10 +2126,12 @@ impl CubeTable {
         list.bind(b::BUCKETS, buckets);
         list.bind(b::OUT_DRAWS, o.draws);
         list.bind(b::OUT_ORIGINS, o.origins);
-        list.bind_range(b::FACES_DRAWN, buckets, faces as u64 * 8, 8);
+        list.bind_range(b::FACES_DRAWN, counter, at as u64 * 8, 8);
         // Its use is decided in the shader, but all a shader mentions has to be bound: by one it
-        // writes anyway, as a buffer read in one binding can't be written in another.
-        list.bind(b::DEPTHS, depths.unwrap_or(buckets));
+        // writes anyway, as a buffer read in one binding can't be written in another; where a
+        // pass may not write one buffer through two bindings, by one holding nothing.
+        let nothing = own.then(|| crate::gpu_layout::frame_buffer(gpu, &mut self.nothing, slot, 1, 8, usage::STORAGE, "no depths"));
+        list.bind(b::DEPTHS, depths.or(nothing).unwrap_or(buckets));
         let count = self.entries.len() as u32;
         list.push_constants(&crate::gpu_layout::OcclusionArgs { size: [0; 2], src: 0, dst: 0, count, pad: 0 });
         list.push(Cmd::Dispatch { x: count.div_ceil(256), y: 1, z: 1 });
@@ -2137,7 +2158,13 @@ impl CubeTable {
 
     fn destroy(&mut self, gpu: &mut dyn Backend) {
         gpu.destroy_buffer(self.buffer);
-        for (b, _) in self.buckets.drain(..).chain(self.views.drain(..)) {
+        for (b, _) in self
+            .buckets
+            .drain(..)
+            .chain(self.faces.drain(..))
+            .chain(self.nothing.drain(..))
+            .chain(self.views.drain(..))
+        {
             gpu.destroy_buffer(b);
         }
         if let Some(o) = self.out.take() {

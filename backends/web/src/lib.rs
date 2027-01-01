@@ -21,6 +21,8 @@ static READY: std::sync::Mutex<Option<weft_wgpu::Ready>> = std::sync::Mutex::new
 /// unless WebGPU offers more); where there is no usable WebGPU, the renderer starts on WebGL2.
 #[cfg(target_arch = "wasm32")]
 pub async fn prepare() -> Result<(), Error> {
+    // A browser's WebGPU writes a buffer through one binding of a pass at most.
+    weft_render::set_writable_aliases(false);
     let got = WgpuBackend::ready(&[wgpu::Backends::BROWSER_WEBGPU], false).await;
     match got {
         // WebGPU only when it binds the game's whole table: wgpu's browser WebGPU backend can't

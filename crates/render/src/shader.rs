@@ -67,7 +67,7 @@ impl Shader {
 
         let mut push_constant_size = 0;
         let mut buffers = Vec::new();
-        for (h, var) in module.global_variables.iter() {
+        for (_, var) in module.global_variables.iter() {
             match var.space {
                 naga::AddressSpace::Immediate => {
                     push_constant_size = module.types[var.ty].inner.size(module.to_ctx());
@@ -77,15 +77,12 @@ impl Shader {
                     if b.group != 1 {
                         continue;
                     }
-                    let written = written_by_shader(&module, &info, h);
                     let kind = match var.space {
                         naga::AddressSpace::Uniform => BufferKind::Uniform,
-                        // Declared read-write, and written: a binding a shader only reads is
-                        // read-only, which lets another of the same buffer be written (WebGPU
-                        // writes a buffer through one binding of a pass at most).
-                        naga::AddressSpace::Storage { access } if access.contains(naga::StorageAccess::STORE) && written => {
-                            BufferKind::StorageWrite
-                        }
+                        // A browser's WebGPU takes a buffer's declaration for its binding: a
+                        // pipeline's layout has to say writable for one declared read-write,
+                        // whatever its entry point does.
+                        naga::AddressSpace::Storage { access } if access.contains(naga::StorageAccess::STORE) => BufferKind::StorageWrite,
                         _ => BufferKind::StorageRead,
                     };
                     buffers.push((b.binding, kind));
@@ -99,21 +96,7 @@ impl Shader {
     }
 }
 
-/// Whether an entry point of `module` writes the storage buffer `h` (naga's analysis of the
-/// shader). Every storage buffer counts as written off wasm: the desktop backends were tried
-/// with that, and a buffer two of a pipeline's writable bindings share is only a browser's
-/// WebGPU's problem.
-fn written_by_shader(module: &naga::Module, info: &naga::valid::ModuleInfo, h: naga::Handle<naga::GlobalVariable>) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (module, info, h);
-        true
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        (0..module.entry_points.len()).any(|i| info.get_entry_point(i).global_uses[h.index()].contains(naga::valid::GlobalUse::WRITE))
-    }
-}
+impl Shader {}
 
 /// The ways a shader samples a texture of the table. With layers, `textureSample` takes the
 /// finest level: its own would come from derivatives, which a shader may ask for inside a branch.

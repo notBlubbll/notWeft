@@ -216,6 +216,20 @@ pub fn software_immediates() -> bool {
     SOFTWARE_IMMEDIATES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static WRITABLE_ALIASES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether a pass may write one buffer through two of its pipeline's bindings at once, from now
+/// on. A backend whose device can't sets this before the game's passes are made, and the game
+/// gives what a pass writes twice a buffer of its own.
+pub fn set_writable_aliases(allowed: bool) {
+    WRITABLE_ALIASES.store(allowed, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a pass may write one buffer through two bindings at once (see [`set_writable_aliases`]).
+pub fn writable_aliases() -> bool {
+    WRITABLE_ALIASES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The samplers, in the order every backend binds them.
 const SAMPLERS: [&str; SAMPLER_COUNT] = ["nearest_clamp", "linear_clamp", "nearest_mipped", "linear_mipped", "linear_repeat_mipped"];
 

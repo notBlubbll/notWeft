@@ -137,4 +137,11 @@ const norm = (l) => l.replace(/^\s*[\d.]+\s+/, '').replace(/\s+/g, ' ').slice(0,
 for (const kind of new Set(errors.map(norm))) {
   console.log(`  ${errors.filter((l) => norm(l) === kind).length}x ${kind}`);
 }
+// `SHOW=<regex>`: also the lines matching it, each kind once with its count.
+if (process.env.SHOW) {
+  const re = new RegExp(process.env.SHOW);
+  const shown = lines.filter((l) => re.test(l));
+  console.log(`\n${shown.length} lines match SHOW`);
+  for (const kind of new Set(shown.map(norm))) console.log(`  ${shown.filter((l) => norm(l) === kind).length}x ${kind}`);
+}
 if (!existsSync(out)) process.exit(1);

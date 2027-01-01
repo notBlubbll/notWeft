@@ -151,33 +151,45 @@ window.addEventListener('weft-copy', (event) => {
   if (write && typeof event.detail === 'string') navigator.clipboard.writeText(event.detail).catch(() => {});
 });
 
-// World loading may outlive the click that started it. Retry on the next
-// gesture in gameplay, keeping the cursor free in menus and inventories.
+// The resume gesture can precede the frame that hides the menu cursor.
+// Use the engine's capture state, never the canvas's delayed CSS updates.
+let wantsLock = false;
 let locking = false;
 async function grabCursor() {
   const canvas = gameCanvas();
-  if (!canvas?.requestPointerLock || locking || document.pointerLockElement ||
+  if (!wantsLock || !canvas?.requestPointerLock || locking || document.pointerLockElement ||
       new URLSearchParams(location.search).get('nolock') === '1') return;
   locking = true;
   try {
     await canvas.requestPointerLock();
-    if (document.pointerLockElement === canvas && getComputedStyle(canvas).cursor !== 'none') {
-      document.exitPointerLock();
-    }
-  } catch (_) {
-    // No user activation, or Escape just released the pointer.
+  } catch (error) {
+    // Escape can temporarily prevent re-locking. Retry on a fresh gesture.
+    console.debug('Weft pointer lock:', error.name, error.message);
   } finally {
     locking = false;
   }
 }
-window.addEventListener('weft-grab', grabCursor);
+function releaseIfUnwanted() {
+  if (!wantsLock && document.pointerLockElement && document.pointerLockElement === gameCanvas()) {
+    document.exitPointerLock();
+  }
+}
+window.addEventListener('weft-grab', () => {
+  wantsLock = true;
+  grabCursor();
+});
+window.addEventListener('weft-release', () => {
+  wantsLock = false;
+  releaseIfUnwanted();
+});
+document.addEventListener('pointerlockchange', releaseIfUnwanted);
 
 function focusCanvas() {
   const canvas = gameCanvas();
   if (!canvas) return;
   canvas.setAttribute('tabindex', '0');
   canvas.focus();
-  if (getComputedStyle(canvas).cursor === 'none') grabCursor();
+  grabCursor();
 }
 
 play.addEventListener('click', async () => {

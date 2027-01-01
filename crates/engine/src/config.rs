@@ -403,27 +403,71 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
     let user = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "Player".into());
-    // A phone's GPU spends most of its time on distant terrain's triangles and on pixels.
+    // A phone's GPU spends most of its time on distant terrain's triangles and on pixels; the
+    // browser build starts with the web client's defaults, while desktop keeps its own.
     let phone = cfg!(target_os = "android");
+    let web = cfg!(target_arch = "wasm32");
     let mut out = vec![
         volume("core:volume_master").set(c::ORDER, -1),
         string("core:language", &crate::settings::system_language()),
-        number("core:gui_scale", ck::INT, 0.0, 0.0, 16.0, 1.0),
+        number("core:gui_scale", ck::INT, if web { 2.0 } else { 0.0 }, 0.0, 16.0, 1.0),
         // The world drawn at this part of the screen's size and stretched over it; the interface
         // stays sharp. What a phone's GPU needs, most of its time going to pixels.
         number("core:render_scale", ck::FLOAT, if phone { 0.6 } else { 1.0 }, 0.25, 1.0, 0.05),
-        number("core:msaa", ck::CHOICE, 0.0, 0.0, 3.0, 0.0).set(c::CHOICES, ["off", "2x", "4x", "8x"].map(String::from).to_vec()),
-        number("core:view_distance", ck::INT, 12.0, 2.0, 64.0, 1.0),
+        number("core:msaa", ck::CHOICE, if web { 1.0 } else { 0.0 }, 0.0, 3.0, 0.0)
+            .set(c::CHOICES, ["off", "2x", "4x", "8x"].map(String::from).to_vec()),
+        number("core:view_distance", ck::INT, if web { 10.0 } else { 12.0 }, 2.0, 64.0, 1.0),
         // Distant terrain beyond the view (`client::lod`), in cubes; 0 off.
-        number("core:lod_distance", ck::INT, if phone { 32.0 } else { 256.0 }, 0.0, 1_048_576.0, 16.0).tag("config.logarithmic"),
+        number(
+            "core:lod_distance",
+            ck::INT,
+            if web {
+                80.0
+            } else if phone {
+                32.0
+            } else {
+                256.0
+            },
+            0.0,
+            1_048_576.0,
+            16.0,
+        )
+        .tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
         number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
         number("core:sun_shadows", ck::BOOL, if phone { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         // Blocks clouds float above where their dimension puts them.
         number("core:cloud_height", ck::INT, 0.0, 0.0, 512.0, 16.0),
-        number("core:cloud_distance", ck::INT, if phone { 2048.0 } else { 6144.0 }, 0.0, 32768.0, 16.0).tag("config.logarithmic"),
-        number("core:cloud_impostor_distance", ck::INT, if phone { 1024.0 } else { 2048.0 }, 256.0, 16384.0, 16.0)
-            .tag("config.logarithmic"),
+        number(
+            "core:cloud_distance",
+            ck::INT,
+            if web {
+                512.0
+            } else if phone {
+                2048.0
+            } else {
+                6144.0
+            },
+            0.0,
+            32768.0,
+            16.0,
+        )
+        .tag("config.logarithmic"),
+        number(
+            "core:cloud_impostor_distance",
+            ck::INT,
+            if web {
+                624.0
+            } else if phone {
+                1024.0
+            } else {
+                2048.0
+            },
+            256.0,
+            16384.0,
+            16.0,
+        )
+        .tag("config.logarithmic"),
         // Vanilla's: in GUI pixels, and percent of the dark behind the text.
         number("core:chat_width", ck::INT, 320.0, 40.0, 1000.0, 1.0),
         number("core:chat_height", ck::INT, 180.0, 20.0, 1000.0, 1.0),
@@ -440,13 +484,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:client_visibility", ck::INT, 0.0, 0.0, 2.0, 1.0),
-        number("core:fov", ck::FLOAT, 70.0, 30.0, 110.0, 1.0),
+        number("core:fov", ck::FLOAT, if web { 100.0 } else { 70.0 }, 30.0, 110.0, 1.0),
         // How much sprinting, flying and speed widen the view, as vanilla's FOV effects.
         number("core:fov_effects", ck::FLOAT, 1.0, 0.0, 1.0, 0.0),
         // Off, the view doesn't bob walking; the hand and what it holds still do.
         number("core:camera_bob", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:sensitivity", ck::FLOAT, 1.0, 0.01, 3.0, 0.01),
-        number("core:brightness", ck::FLOAT, 0.5, 0.0, 1.0, 0.0),
+        number("core:brightness", ck::FLOAT, if web { 1.0 } else { 0.5 }, 0.0, 1.0, 0.0),
         number("core:debug_groups", ck::INT, u32::MAX as f64, 0.0, u32::MAX as f64, 1.0),
         number("core:advanced_tooltips", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:invert_y", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

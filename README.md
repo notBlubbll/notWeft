@@ -102,6 +102,8 @@ What works and what does not in a browser today:
 - **Saves**: the browser stores worlds and player inventories in IndexedDB for this site and browser profile. Use Save and Quit before closing the tab. Open a world in only one tab at a time. Clearing site data removes these saves.
 - **Limitations**: WebGL2 lacks the storage buffers these shaders require. Click to play so the browser can enable audio and mouse capture. The single-threaded WebAssembly build runs the server and terrain generation on the page thread, so loading can take longer.
 
+New browser profiles start with a 100° field of view, a view distance of 10 cubes, and GUI scale 2. Saved settings take precedence. The renderer requests 2× MSAA and falls back to 1× when WebGPU lacks 2× support. Select 4× in Video Settings for antialiasing on those devices.
+
 ### Browser multiplayer
 
 Start the normal dedicated server and the WebSocket gateway in separate terminals:

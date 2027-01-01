@@ -2184,6 +2184,13 @@ struct UiCallbacks {
 
 /// One frame. Returns true when the app should quit.
 fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(address) = net::websocket::direct_join() {
+            r.handle(vec![Request::Join(address)]);
+        }
+        net::websocket::step();
+    }
     // A plain wasm build has no server thread: the frame runs the world's server.
     #[cfg(target_arch = "wasm32")]
     r.tick_servers();

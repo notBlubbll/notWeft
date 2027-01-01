@@ -17,8 +17,8 @@ use crate::settings::Settings;
 
 const ALPN: &[u8] = b"weft/1";
 // Peers must agree on deterministic terrain and weather as well as the wire format.
-const PROTOCOL: u32 = 33;
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(super) const PROTOCOL: u32 = 33;
+pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -60,6 +60,11 @@ pub fn identity(run_dir: &Path) -> Result<SecretKey, String> {
 
 /// The player's identity for servers, or empty (keyed by name) when there is none.
 pub fn player_key(run_dir: &Path) -> String {
+    // Keep local browser saves keyed by name. Remote joins are authenticated
+    // by the gateway's per-player iroh endpoint.
+    if cfg!(target_arch = "wasm32") {
+        return String::new();
+    }
     identity(run_dir)
         .map(|k| k.public().to_string())
         .unwrap_or_else(|e| {
@@ -486,7 +491,13 @@ async fn connect(settings: &Settings, addr: EndpointAddr) -> Result<(Endpoint, i
     Err(last)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn join(ticket: &str, _: &Settings) -> Result<ClientConn, String> {
+    super::websocket::join(ticket)
+}
+
 /// Connects to a host. Blocks up to 30 seconds.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn join(ticket: &str, settings: &Settings) -> Result<ClientConn, String> {
     let ticket = ticket.to_string();
     let settings = settings.clone();

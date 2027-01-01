@@ -15,6 +15,9 @@ struct SavedServer {
 }
 
 fn server_key(address: &str) -> String {
+    if cfg!(target_arch = "wasm32") {
+        return address.trim().to_owned();
+    }
     address
         .split(';')
         .next()
@@ -29,7 +32,7 @@ fn saved_path(settings: &Settings) -> std::path::PathBuf {
 
 fn read_servers(settings: &Settings) -> Vec<SavedServer> {
     let path = saved_path(settings);
-    match std::fs::read(path) {
+    match crate::files::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
             log::warn!("could not read recent servers: {e}");
             Vec::new()
@@ -47,11 +50,10 @@ fn write_servers(settings: &Settings, servers: &[SavedServer]) {
         return;
     }
     let path = saved_path(settings);
-    let tmp = path.with_extension("tmp");
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(not(target_arch = "wasm32"))]
         std::fs::create_dir_all(path.parent().unwrap())?;
-        std::fs::write(&tmp, serde_json::to_vec(servers)?)?;
-        std::fs::rename(tmp, path)?;
+        crate::files::replace(&path, &serde_json::to_vec(servers)?)?;
         Ok(())
     })();
     if let Err(e) = result {
@@ -156,7 +158,7 @@ impl Screen for Multiplayer {
                     t.scale = (156.0 / (chars * 6.0)).clamp(1.0, 3.0);
                 }
                 ui.spacer();
-                if cx.in_game && !cx.remote {
+                if cx.in_game && !cx.remote && !cfg!(target_arch = "wasm32") {
                     ui.panel("panel", Style::default().pad(8.0).gap(4.0).stretch(), |ui| {
                         let hosting = super::p2p::HOSTING.lock().is_some();
                         if hosting {
@@ -173,7 +175,11 @@ impl Screen for Multiplayer {
                     });
                 }
                 ui.panel("panel", Style::default().pad(8.0).gap(4.0).stretch(), |ui| {
-                    label(ui, cx, "multiplayer.ticket", &[], "default");
+                    if cfg!(target_arch = "wasm32") {
+                        ui.text(text::plain("WebSocket (ws:// or wss://)"), "default");
+                    } else {
+                        label(ui, cx, "multiplayer.ticket", &[], "default");
+                    }
                     ui.container(Style::row().gap(4.0).stretch(), |ui| {
                         let input = ui.add(Kind::input("", TICKET_MAX_LEN), Style::default().h(18.0).w(0.0).grow());
                         ui.set_id(input, "ticket");

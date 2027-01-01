@@ -100,7 +100,24 @@ What works and what does not in a browser today:
 - **Works**: loading the page and the module, the game's files (the archive is mounted: 1,518 files), the game mod `base` built into it (the log says `1 mods, 641 blocks …`), waiting for the page's GPU (`prepare()`), the engine's start: its canvas, input and the log in the browser console, and the game's settings: what it writes through the engine's `files` (`config::save`) is kept in the page's storage and read back on the next visit (after saving, a reload logs `1 kept from an earlier visit`). On WebGPU the game is drawn: headless Chrome Beta 161 on the test machine shows the title, the menu and the textured background. A world opens there too (`?world=name&seed=n` starts in one): the world's server and its terrain, which the engine gives threads of their own on a desktop, are stepped by the game's frame instead, and the capture shows the sky, the terrain with its blocks and trees textured, the crosshair and the HUD, the log `Player joined`; the inventory (E) shows the character.
 - **Rendering**: use WebGPU. The desktop and browser shaders use the same reversed depth range (1 at the near plane, 0 at infinity). The browser waits for GPU readbacks before reusing a frame slot, and unpacks terrain in smaller batches on the page thread. It uses separate buffers for the occlusion counters and groups textures into arrays by size. The console reports `textures without a place` if a pack exceeds the available classes.
 - **Saves**: the browser stores worlds and player inventories in IndexedDB for this site and browser profile. Use Save and Quit before closing the tab. Open a world in only one tab at a time. Clearing site data removes these saves.
-- **Limitations**: WebGL2 lacks the storage buffers these shaders require. Click to play so the browser can enable audio and mouse capture. Direct `host:port` connections require the desktop client. The single-threaded WebAssembly build runs the server and terrain generation on the page thread, so loading can take longer.
+- **Limitations**: WebGL2 lacks the storage buffers these shaders require. Click to play so the browser can enable audio and mouse capture. The single-threaded WebAssembly build runs the server and terrain generation on the page thread, so loading can take longer.
+
+### Browser multiplayer
+
+Start the normal dedicated server and the WebSocket gateway in separate terminals:
+
+```sh
+weft server --world myworld --port 27182
+cargo run --release -p weft-ws -- 127.0.0.1:27183 127.0.0.1:27182
+```
+
+In **Multiplayer**, join `ws://127.0.0.1:27183` or open [the local gateway from Pages](https://notblubbll.github.io/notWeft/?server=ws%3A%2F%2F127.0.0.1%3A27183) and click Play. Allow local network access if prompted. For another computer, use `wss://play.example.org/` or `play.example.org:443`. Bare remote hosts use WSS; loopback defaults to WS on 27183. `?server=` takes a URL-encoded gateway address. Saved servers are local to the browser profile.
+
+The gateway accepts one fixed upstream. Weft serves its ticket over TCP and the game over QUIC/UDP on the same port. Keep both reachable from the gateway on a trusted network. Use matching game versions and mods. Native clients still use the original address or ticket.
+
+For public hosting, terminate TLS at a reverse proxy forwarding WebSocket upgrades to `127.0.0.1:27183/`. The gateway accepts origins `https://notblubbll.github.io` and `http://127.0.0.1:8765` by default. Extra positional arguments after the upstream **replace** that list with exact page origins. Origin checks are not access control; use a server whitelist for private games.
+
+Each browser profile stores a random credential per gateway URL. The gateway uses it to establish a separate iroh player identity. Only join trusted gateways: they can act as that player on their upstream. Clearing site data or changing the gateway URL gives you a new identity. The browser does not host games or join raw iroh tickets.
 
 Bringing the renderer up in a browser depends on wgpu: with wgpu 30 its browser backends don't report the bindless features the game's shaders are built on (see the table above), so on the test machines the engine started and loaded the game, and only the renderer could not.
 

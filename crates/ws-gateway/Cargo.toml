@@ -1,0 +1,12 @@
+[package]
+name = "weft-ws"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iroh.workspace = true
+tokio.workspace = true
+blake3 = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-websockets = { version = "0.13", features = ["server", "sha1_smol"] }

@@ -17,6 +17,8 @@ use codec::Wire;
 pub mod codec;
 pub mod p2p;
 pub mod screens;
+#[cfg(target_arch = "wasm32")]
+pub mod websocket;
 
 impl Wire for weft_abi::ItemMove<u32> {
     fn put(&self, w: &mut codec::W) {

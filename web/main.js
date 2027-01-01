@@ -1,5 +1,6 @@
 import init, { prepare, start, start_world, mark_settings, paste, restore_save } from './pkg/weft_web_app.js';
 import { mountSaves } from './saves.js';
+import './multiplayer.js';
 
 // `?gl=1` starts on WebGL2 even where the browser has WebGPU (to compare, or when its WebGPU fails).
 if (/[?&]gl=1(&|$)/.test(location.search)) {

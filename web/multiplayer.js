@@ -12,6 +12,7 @@ window.weftDirectJoin = () => {
 function gateway(address) {
   if (!address || /[;\s]/.test(address)) throw 'Enter a WebSocket gateway address, not an iroh ticket.';
   const explicit = /^wss?:\/\//i.test(address);
+  if (!explicit && address.includes('://')) throw 'Use ws:// or wss:// for WebSocket gateways.';
   let url;
   try {
     url = new URL(explicit ? address : `wss://${address}`);
@@ -43,10 +44,25 @@ window.weftConnect = (address, hello) => {
   const token = credential(url);
   const first = hello.slice();
   const id = next++;
-  const socket = new WebSocket(url);
-  socket.binaryType = 'arraybuffer';
-  const s = { socket, queue: [], head: 0, bytes: 0, closed: false };
+  const s = { socket: null, queue: [], head: 0, bytes: 0, closed: false };
   sockets.set(id, s);
+  // Client::new compiles world pipelines synchronously. Don't start the
+  // gateway's login timeout until this frame yields to the browser.
+  setTimeout(() => {
+    if (!sockets.has(id)) return;
+    try {
+      openSocket(s, url, token, first);
+    } catch (error) {
+      s.closed = true;
+      console.error('Cannot open Weft WebSocket', error);
+    }
+  }, 0);
+  return id;
+};
+
+function openSocket(s, url, token, first) {
+  const socket = s.socket = new WebSocket(url);
+  socket.binaryType = 'arraybuffer';
   const timer = setTimeout(() => socket.close(), 30000);
   socket.onopen = () => {
     socket.send(token);
@@ -67,8 +83,7 @@ window.weftConnect = (address, hello) => {
     s.closed = true;
     console.info(`Weft WebSocket closed (${code})`);
   };
-  return id;
-};
+}
 
 window.weftReceive = id => {
   const s = sockets.get(id);
@@ -85,7 +100,7 @@ window.weftReceive = id => {
 window.weftSocketState = id => {
   const s = sockets.get(id);
   if (!s || s.closed) return s?.bytes ? 0 : -1;
-  return s.socket.readyState === WebSocket.OPEN && s.socket.bufferedAmount < 1048576 ? 1 : 0;
+  return s.socket?.readyState === WebSocket.OPEN && s.socket.bufferedAmount < 1048576 ? 1 : 0;
 };
 window.weftSend = (id, bytes) => {
   const socket = sockets.get(id)?.socket;
@@ -94,6 +109,6 @@ window.weftSend = (id, bytes) => {
   return true;
 };
 window.weftClose = id => {
-  sockets.get(id)?.socket.close();
+  sockets.get(id)?.socket?.close();
   sockets.delete(id);
 };

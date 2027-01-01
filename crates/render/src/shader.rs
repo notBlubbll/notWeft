@@ -41,11 +41,11 @@ impl std::fmt::Display for ShaderError {
 impl Shader {
     /// `name` only shows up in error messages.
     pub fn from_wgsl(name: &str, source: &str) -> Result<Shader, ShaderError> {
-        let (source, accessors) = if crate::texture_layers() {
+        let (source, used) = if crate::texture_layers() {
             let (source, used) = layered(source, name)?;
-            (source, accessors(used))
+            (source, Some(used))
         } else {
-            (source.to_string(), String::new())
+            (source.to_string(), None)
         };
         // Where the GPU has no immediates of its own, they are a storage buffer (see
         // `set_software_immediates`): one per shader, at one binding.
@@ -55,8 +55,8 @@ impl Shader {
             source
         };
         let prelude = crate::prelude();
-        let full = format!("{prelude}\n{source}\n{accessors}");
         let prelude_lines = prelude.lines().count() + 1;
+        let full = format!("{prelude}\n{source}\n{}", used.map_or(String::new(), accessors));
         let module = naga::front::wgsl::parse_str(&full).map_err(|e| {
             let msg = e.emit_to_string(&full);
             ShaderError(format!("{name}: {} (line numbers include {prelude_lines} prelude lines)", msg))
@@ -99,7 +99,8 @@ impl Shader {
 impl Shader {}
 
 /// The ways a shader samples a texture of the table. With layers, `textureSample` takes the
-/// finest level: its own would come from derivatives, which a shader may ask for inside a branch.
+/// finest level: a browser's WebGPU wants its derivatives in uniform control flow only, and a
+/// shader may sample inside a branch on what it draws.
 const SAMPLING: [&str; 3] = ["textureSampleLevel", "textureSampleGrad", "textureSample"];
 
 /// With textures as layers of array textures ([`crate::texture_layers`]), a shader's sampling of
@@ -179,7 +180,8 @@ fn layered(source: &str, name: &str) -> Result<(String, [bool; 3]), ShaderError>
 fn accessors(used: [bool; 3]) -> String {
     let mut s = String::new();
     for (form, args, extra) in [(0, "level: f32", ", level"), (1, "ddx: vec2<f32>, ddy: vec2<f32>", ", ddx * own, ddy * own")] {
-        if !used[form] {
+        // The finest level's stand-in (`wtbl_textureSample`) goes through the level's own.
+        if !used[form] && !(form == 0 && used[2]) {
             continue;
         }
         let builtin = SAMPLING[form];
@@ -202,7 +204,7 @@ fn accessors(used: [bool; 3]) -> String {
     }
     if used[2] {
         // No derivatives: the shader may sample inside a branch on what it draws, and a
-        // browser's WebGPU rejects derivatives there (a desktop GPU takes them).
+        // browser's WebGPU rejects them there (a desktop GPU takes them).
         s.push_str(
             "fn wtbl_textureSample(i: u32, s: sampler, coords: vec2<f32>) -> vec4<f32> {\n\
              \x20   return wtbl_textureSampleLevel(i, s, coords, 0.0);\n\
@@ -243,6 +245,7 @@ mod tests {
             .collect();
         assert!(names.iter().any(|n| n == "wtbl_textureSampleLevel"), "the accessors are there: {names:?}");
         assert!(names.iter().any(|n| n == "wtbl_textureSample"), "textureSample is there too: {names:?}");
+        assert!(names.iter().any(|n| n == "wtbl_textureSampleGrad"), "the shader's textureSampleGrad is there: {names:?}");
         assert!(
             !module
                 .types
@@ -250,6 +253,38 @@ mod tests {
                 .any(|(_, t)| matches!(t.inner, naga::TypeInner::BindingArray { .. })),
             "no binding array with layers"
         );
+    }
+
+    /// A shader's own `textureSample` inside a branch on a buffer's value validates too: it takes
+    /// the finest level, as a browser's WebGPU rejects derivatives there.
+    #[test]
+    fn layered_sampling_in_a_branch() {
+        let _lock = FLAG.lock().unwrap();
+        crate::set_texture_layers(true);
+        let shader = super::Shader::from_wgsl(
+            "branch",
+            r#"
+@group(0) @binding(30) var<storage, read> probe: array<u32, 1>;
+@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    var c = vec4<f32>(0.0);
+    // On what a buffer holds: each pixel's own.
+    if probe[0] > 0u {
+        c = textureSample(textures[1u], linear_mipped, p.xy);
+    }
+    return c;
+}
+"#,
+        );
+        crate::set_texture_layers(false);
+        let names: Vec<String> = shader
+            .expect("a shader sampling in a branch validates with layers")
+            .module
+            .functions
+            .iter()
+            .map(|(_, f)| f.name.clone().unwrap_or_default())
+            .collect();
+        assert!(names.iter().any(|n| n == "wtbl_textureSample"), "textureSample is there: {names:?}");
     }
 
     /// A texture handed to a function the layers don't know is an error naming the shader.

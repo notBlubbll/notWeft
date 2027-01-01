@@ -72,6 +72,14 @@ try {
   });
   await send('Runtime.enable');
   await send('Page.enable');
+  // `STORAGE=<json>` (an object of file key to text) is put in the page's storage before the
+  // game loads, where it keeps what it wrote: `{"weft:weft/config/core.txt": "terrain_check = true\n"}`.
+  if (process.env.STORAGE) {
+    const items = process.env.STORAGE;
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `try { for (const [k, v] of Object.entries(${items})) localStorage.setItem(k, v); } catch (e) {}`,
+    });
+  }
   // `PERMS=1`: the clipboard's leave, which a page needs to read it headlessly.
   if (process.env.PERMS) {
     await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
@@ -80,6 +88,17 @@ try {
   await send('Page.navigate', { url });
   // `CLICK=x,y` (after `CLICKS=seconds` from the start) clicks there, as a person would.
   const click = process.env.CLICK && process.env.CLICK.split(',').map(Number);
+  // `KEY=<key>[@<seconds>]` presses a key as a person would, at that many seconds from the start
+  // (12 by default): `e` the inventory, `f3` the debug screen, `t` the chat, `f5` the third person.
+  if (process.env.KEY) {
+    const [key, at = '12'] = process.env.KEY.split('@');
+    const keys = { e: ['e', 'KeyE', 69], t: ['t', 'KeyT', 84], f3: ['F3', 'F3', 114], f5: ['F5', 'F5', 116], escape: ['Escape', 'Escape', 27] };
+    const [name, code, vk] = keys[key.toLowerCase()] || [key, key.length === 1 ? `Key${key.toUpperCase()}` : key, 0];
+    await sleep(Number(at) * 1000);
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', { type, key: name, code, windowsVirtualKeyCode: vk || undefined, nativeVirtualKeyCode: vk || undefined, text: name.length === 1 ? name : undefined, unmodifiedText: name.length === 1 ? name : undefined });
+    }
+  }
   if (process.env.HOVER) {
     // Just move the pointer there: the menu highlights what it hovers.
     const [x, y] = process.env.HOVER.split(',').map(Number);

@@ -47,6 +47,9 @@ struct Texture {
     index: u32,
     /// Its layer, where textures are layers of array textures (see `Layers`).
     layer: u32,
+    /// The mip levels its texture has: a layer of a class's has as many as the class, which is
+    /// as many as the first texture placed in it asked for.
+    levels: u32,
 }
 
 enum Kind {
@@ -79,6 +82,8 @@ struct Table {
     partial: bool,
     /// The textures a group binds: the size of the shaders' table.
     size: usize,
+    /// The classes the groups bound, by [`Layers::version`]: one made since has them made again.
+    layers_version: u64,
 }
 
 impl Table {
@@ -145,6 +150,8 @@ struct Layers {
     /// The class the last texture drawn into of a size took: the next one takes another, as a
     /// pass can't read the class of what it draws into, and chains of passes read the one before.
     last_target: std::collections::HashMap<(u32, u32, u32, wgpu::TextureFormat), usize>,
+    /// Grows with every class made: a group made before bound the blank in its place.
+    version: u64,
 }
 
 struct Class {
@@ -254,6 +261,7 @@ impl Layers {
             reported: 0,
             used: 0,
             last_target: Default::default(),
+            version: 0,
         }
     }
 
@@ -292,6 +300,9 @@ impl Layers {
         // 2,048 layers is what WebGL2 guarantees and WebGPU's default: a device's own limit may
         // say more (a browser's reports 16,384) while its array textures hold fewer.
         let capacity = (Self::BUDGET / bytes).clamp(1, u64::from(limit.min(2048))) as u32;
+        // A class holds as many mip levels as the first texture placed in it asks for: what a
+        // pass draws into needs its own. The game uploads each of a texture's (see
+        // `write_texture`).
         let raw = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("textures of one size"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: capacity },
@@ -365,6 +376,7 @@ impl Layers {
         } else if let Some(free) = self.classes.iter().position(Option::is_none) {
             let class = Self::class(device, (width, height), desc.format.bytes_per_pixel(), desc.mips, target, format, self.limit);
             self.classes[free] = Some(class);
+            self.version += 1;
             free
         } else {
             return self.blank(desc, format, "no class slot");
@@ -407,6 +419,11 @@ impl Layers {
     /// The table as a pass binds it: the classes' arrays, a class a pass draws into left out and
     /// the blank in its place, as wgpu refuses a texture bound while drawn to.
     fn group(&mut self, device: &wgpu::Device, table: &mut Table, without: u32, immediates: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
+        // A class made since the groups were bound the blank in its place: they are made again.
+        if table.layers_version != self.version {
+            table.groups.clear();
+            table.layers_version = self.version;
+        }
         if let Some(g) = table.groups.get(&without) {
             return g.clone();
         }
@@ -1087,6 +1104,7 @@ impl WgpuBackend {
                 partial: features.contains(F::PARTIALLY_BOUND_BINDING_ARRAY),
                 size: table as usize,
                 views,
+                layers_version: 0,
             },
             layers,
             immediates,
@@ -1696,7 +1714,7 @@ impl Backend for WgpuBackend {
         };
         TextureId(
             self.textures
-                .insert(Texture { raw, view, desc: desc.clone(), index, layer }),
+                .insert(Texture { raw, view, desc: desc.clone(), index, layer, levels: desc.mips }),
         )
     }
 
@@ -1707,6 +1725,26 @@ impl Backend for WgpuBackend {
             return;
         }
         let (w, h) = ((t.desc.width >> mip).max(1), (t.desc.height >> mip).max(1));
+        let tight = w * t.desc.format.bytes_per_pixel();
+        // A browser copies more than one row of a texture by rows a multiple of 256 bytes wide,
+        // and the data comes packed tight: a mip level or a texture under 64 pixels wide (R8:
+        // 256) goes through a padded copy, or its copy would be refused and the level left blank.
+        if mip >= t.levels {
+            return;
+        }
+        let (data, row) = if self.layers.is_some() && h > 1 && !tight.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) {
+            let row = tight.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let mut padded = vec![0u8; row as usize * h as usize];
+            for (to, from) in padded
+                .chunks_exact_mut(row as usize)
+                .zip(data.chunks_exact(tight as usize))
+            {
+                to[..from.len()].copy_from_slice(from);
+            }
+            (std::borrow::Cow::Owned(padded), row)
+        } else {
+            (std::borrow::Cow::Borrowed(data), tight)
+        };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &t.raw,
@@ -1715,8 +1753,8 @@ impl Backend for WgpuBackend {
                 origin: wgpu::Origin3d { x: 0, y: 0, z: t.layer },
                 aspect: wgpu::TextureAspect::All,
             },
-            data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * t.desc.format.bytes_per_pixel()), rows_per_image: None },
+            &data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }

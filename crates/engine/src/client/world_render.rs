@@ -352,6 +352,35 @@ impl Solid {
     }
 }
 
+/// For a browser's log, where faces turned from the sun came out black: the first meshes' light,
+/// as bytes of it above nothing among all its bytes (a byte each for sky, red, green and blue
+/// at each corner).
+#[cfg(target_arch = "wasm32")]
+fn report_light(cube: IVec3, mesh: &Mesh) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static MESHES: AtomicUsize = AtomicUsize::new(0);
+    if MESHES.fetch_add(1, Ordering::Relaxed) > 3 {
+        return;
+    }
+    let (mut bytes, mut lit, mut faces) = (0u64, 0u64, 0u64);
+    let mut tally = |words: &[u32], n: u64| {
+        faces += n;
+        for w in words {
+            for k in 0..4 {
+                bytes += 1;
+                lit += ((w >> (k * 8)) & 255 != 0) as u64;
+            }
+        }
+    };
+    for f in mesh.faces.iter().flatten() {
+        tally(&f[2..4], 1);
+    }
+    for q in mesh.quads.iter().flatten() {
+        tally(&q[6..8], 1);
+    }
+    log::info!(target: "mesh", "the mesh of cube {cube}: {faces} faces and quads, {lit} of {bytes} light bytes above nothing");
+}
+
 pub struct WorldRenderer {
     /// By mesh layer: opaque, cutout, translucent, upper layers of faces.
     face_pipes: [PipelineId; 4],
@@ -1154,6 +1183,9 @@ impl WorldRenderer {
                     .map(|q| q[4] & crate::gpu_layout::face::TEX_MASK),
             );
         textures.ensure_blocks(gpu, used);
+        // A browser's log, for its first meshes: whether they carry light.
+        #[cfg(target_arch = "wasm32")]
+        report_light(key.1, mesh);
         if key.0 == 0 {
             self.invalidate_sun_at(key.1);
             let cutouts = mesh.faces[1]

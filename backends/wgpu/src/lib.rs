@@ -597,6 +597,10 @@ pub struct WgpuBackend {
     buffers: Slab<Buffer>,
     textures: Slab<Texture>,
     pipelines: Slab<Pipeline>,
+    // WebGPU translates the entire Naga module even for a single entry point.
+    // Share it across passes, sample counts and subsequent world loads.
+    #[cfg(target_arch = "wasm32")]
+    shader_modules: HashMap<u64, wgpu::ShaderModule>,
     variants: PipelineVariants,
     msaa_mask: u32,
     table: Table,
@@ -1100,6 +1104,8 @@ impl WgpuBackend {
             buffers: Slab::default(),
             textures: Slab::default(),
             pipelines: Slab::default(),
+            #[cfg(target_arch = "wasm32")]
+            shader_modules: HashMap::new(),
             variants: PipelineVariants::default(),
             msaa_mask,
             table: Table {
@@ -1267,12 +1273,27 @@ impl WgpuBackend {
         }
     }
 
-    fn shader_module(&self, shader: &Shader) -> wgpu::ShaderModule {
-        self.device
+    fn shader_module(&mut self, shader: &Shader) -> wgpu::ShaderModule {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(module) = self.shader_modules.get(&shader.hash) {
+            return module.clone();
+        }
+        let module = self
+            .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
                 source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(shader.module.clone())),
-            })
+            });
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Bound retained modules when switching shader packs. Live
+            // pipelines keep their own references after cache eviction.
+            if self.shader_modules.len() >= 64 {
+                self.shader_modules.clear();
+            }
+            self.shader_modules.insert(shader.hash, module.clone());
+        }
+        module
     }
 
     /// Layouts for `shader` run from `entries`: the texture table, then the buffers they use, if

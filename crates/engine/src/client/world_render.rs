@@ -355,7 +355,7 @@ impl Solid {
 /// For a browser's log, where faces turned from the sun came out black: the first meshes' light,
 /// as bytes of it above nothing among all its bytes (a byte each for sky, red, green and blue
 /// at each corner).
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", debug_assertions))]
 fn report_light(cube: IVec3, mesh: &Mesh) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static MESHES: AtomicUsize = AtomicUsize::new(0);
@@ -1184,7 +1184,7 @@ impl WorldRenderer {
             );
         textures.ensure_blocks(gpu, used);
         // A browser's log, for its first meshes: whether they carry light.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", debug_assertions))]
         report_light(key.1, mesh);
         if key.0 == 0 {
             self.invalidate_sun_at(key.1);

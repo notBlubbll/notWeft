@@ -541,6 +541,8 @@ impl App {
         let lang = Lang::load(&assets, &crate::settings::language(), self.opts.dev);
         let look = Look::new(&assets, &mod_ids(), &lang);
         let textures = GameTextures::new(&mut *gpu, content(), &assets);
+        // WebGPU has no background precompile hook. Parse terrain once at world creation.
+        #[cfg(not(target_arch = "wasm32"))]
         crate::client::terrain_gpu::GpuTerrain::precompile(&mut *gpu, &assets);
         let ui = UiRenderer::new(&mut *gpu, &assets)?;
         let post = crate::post::Post::new(&mut *gpu, &assets);

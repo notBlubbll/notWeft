@@ -3,7 +3,7 @@ name: Web build (GitHub Pages)
 on:
   push:
     branches: [master]
-    paths: [crates/**, backends/web/**, backends/wgpu/**, backends/dx12/**, web/**, .github/workflows/pages.yml, Cargo.toml, Cargo.lock]
+    paths: [crates/**, mods/**, backends/web/**, backends/wgpu/**, backends/dx12/**, web/**, .github/workflows/pages.yml, Cargo.toml, Cargo.lock]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,11 @@ jobs:
         run: |
           cargo install wasm-bindgen-cli --version 0.2.129 --locked
           wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/weft_web_app.wasm
+      - name: Keep the loader and WebAssembly on the same revision
+        run: |
+          sed -i "s#\./main\.js\"#./main.js?v=${GITHUB_SHA}\"#" web/index.html
+          sed -i -E "s#'\./([^']+\.(js|wasm))'#'./\1?v=${GITHUB_SHA}'#g" web/main.js
+          grep -Fq "weft_web_app_bg.wasm?v=${GITHUB_SHA}" web/main.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

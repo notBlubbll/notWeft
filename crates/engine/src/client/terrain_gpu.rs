@@ -270,6 +270,7 @@ fn far_lod_enabled() -> bool {
 impl GpuTerrain {
     /// Its pipelines compiled ahead on another thread (`Backend::precompile`), from the title
     /// screen on: a phone's driver needs most of a minute for them the first time.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn precompile(gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
         if !enabled() {
             return;

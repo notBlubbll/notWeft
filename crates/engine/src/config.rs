@@ -434,7 +434,20 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         )
         .tag("config.logarithmic"),
         // Quality maps to a target cell size of 24 / quality render pixels.
-        number("core:lod_detail", ck::FLOAT, if phone { 2.0 } else { 4.0 }, 1.0, 4.0, 0.5),
+        number(
+            "core:lod_detail",
+            ck::FLOAT,
+            if web {
+                1.5
+            } else if phone {
+                2.0
+            } else {
+                4.0
+            },
+            1.0,
+            4.0,
+            0.5,
+        ),
         number("core:sun_shadows", ck::BOOL, if phone { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         // Blocks clouds float above where their dimension puts them.
         number("core:cloud_height", ck::INT, 0.0, 0.0, 512.0, 16.0),
@@ -442,7 +455,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
             "core:cloud_distance",
             ck::INT,
             if web {
-                512.0
+                352.0
             } else if phone {
                 2048.0
             } else {
@@ -457,7 +470,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
             "core:cloud_impostor_distance",
             ck::INT,
             if web {
-                624.0
+                256.0
             } else if phone {
                 1024.0
             } else {

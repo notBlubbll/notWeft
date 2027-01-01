@@ -1,4 +1,5 @@
-import init, { prepare, start, start_world, mark_settings, paste } from './pkg/weft_web_app.js';
+import init, { prepare, start, start_world, mark_settings, paste, restore_save } from './pkg/weft_web_app.js';
+import { mountSaves } from './saves.js';
 
 // `?gl=1` starts on WebGL2 even where the browser has WebGPU (to compare, or when its WebGPU fails).
 if (/[?&]gl=1(&|$)/.test(location.search)) {
@@ -193,6 +194,8 @@ play.addEventListener('click', async () => {
     window.weft = { mark_settings, paste };
     showStatus('Waiting for the graphics card...');
     await prepare();
+    showStatus('Opening saved worlds...');
+    await mountSaves(restore_save);
     showStatus('Starting...');
     // `?world=<name>&seed=<n>` skips the menu and opens that world, as `weft --world` does.
     const query = new URLSearchParams(location.search);

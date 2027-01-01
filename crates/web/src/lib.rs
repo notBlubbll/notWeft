@@ -19,6 +19,17 @@ const RENDERERS: Renderers = &[("web", web)];
 
 /// The game's files: every mod's assets and the engine's, as build.rs packed them.
 static GAME: &[u8] = include_bytes!(env!("GAME_ZIP"));
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = weftSave)]
+    fn save_file(path: &str, data: Option<&[u8]>);
+}
+
+#[wasm_bindgen]
+pub fn restore_save(path: &str, data: &[u8]) {
+    weft_engine::files::restore_save(path, data);
+}
 unsafe extern "C" {
     /// The game mod's entry, as a loaded library would export it.
     #[link_name = "weft_mod"]
@@ -39,6 +50,7 @@ pub async fn prepare() -> Result<(), JsValue> {
     weft_engine::log::init(None, false, "");
     // The game's files, and the game mod built into this module: a browser can't load libraries.
     weft_engine::files::mount(GAME).map_err(|e| JsValue::from_str(&format!("the game's files: {e}")))?;
+    let _ = weft_engine::files::SAVE_WRITE.set(|path, data| save_file(path, data));
     weft_engine::modloader::add_builtin("base", std::path::PathBuf::from("mods/base"), base_entry);
     weft_web::prepare()
         .await

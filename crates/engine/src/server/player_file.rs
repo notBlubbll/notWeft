@@ -246,8 +246,7 @@ pub(super) fn save_player(s: &Storage, p: &Player, d: &Dim) {
         crate::kv::hex(&bytes)
     );
     // Whole or not at all: a crash in the middle must not leave half a player.
-    let tmp = path.with_extension("new");
-    if let Err(err) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
+    if let Err(err) = crate::files::replace(&path, text.as_bytes()) {
         log::error!("saving player {}: {err}", p.identity.name);
     }
 }
@@ -263,7 +262,7 @@ pub(super) struct PlayerData {
 /// Account metadata wraps the same entity record as cube saves.
 pub(super) fn load_player(c: &Content, s: &Storage, key: &str, time: impl Fn(u32) -> u64) -> Option<PlayerData> {
     let path = s.player_path(key);
-    let src = match std::fs::read_to_string(&path) {
+    let src = match crate::files::read_to_string(&path) {
         Ok(src) => src,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
@@ -280,7 +279,7 @@ pub(super) fn load_player(c: &Content, s: &Storage, key: &str, time: impl Fn(u32
     let bytes = crate::kv::unhex(crate::kv::get(&src, "entity").unwrap_or_default());
     let Some((super::persist::SavedOwner::Entity(entity), inventory, components, _)) = super::persist::read(c, &bytes, now).pop() else {
         log::error!("player {key}: invalid entity record; kept as .bak, the player starts anew");
-        let _ = std::fs::copy(&path, path.with_extension("bak"));
+        let _ = crate::files::write(&path.with_extension("bak"), src.as_bytes());
         return None;
     };
     let deaths = crate::kv::get(&src, "deaths")

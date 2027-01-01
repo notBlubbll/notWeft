@@ -525,6 +525,7 @@ impl DimTops {
             return;
         }
         let dir = path.with_extension("");
+        #[cfg(not(target_arch = "wasm32"))]
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::error!("creating {}: {e}", dir.display());
             return;
@@ -556,8 +557,7 @@ impl DimTops {
                 }
             }
             let file = dir.join(format!("{}.{}.{}.bin", region.x, region.y, region.z));
-            let tmp = file.with_extension("tmp");
-            if let Err(e) = std::fs::write(&tmp, lz4_flex::compress_prepend_size(&b)).and_then(|()| std::fs::rename(&tmp, &file)) {
+            if let Err(e) = crate::files::replace(&file, &lz4_flex::compress_prepend_size(&b)) {
                 log::error!("saving {}: {e}", file.display());
                 return true;
             }
@@ -569,9 +569,8 @@ impl DimTops {
     pub fn read(path: &Path, runtime_id: &mut impl FnMut(u32) -> u32) -> DimTops {
         let mut tops = DimTops::default();
         tops.read_file(path, runtime_id);
-        if let Ok(files) = std::fs::read_dir(path.with_extension("")) {
-            for file in files.flatten() {
-                let file = file.path();
+        if let Ok(files) = crate::files::read_dir(&path.with_extension("")) {
+            for (file, _) in files {
                 if file.extension().is_some_and(|ext| ext == "bin") {
                     tops.read_file(&file, runtime_id);
                 }
@@ -584,7 +583,7 @@ impl DimTops {
     }
 
     fn read_file(&mut self, path: &Path, runtime_id: &mut impl FnMut(u32) -> u32) {
-        let Some(b) = std::fs::read(path)
+        let Some(b) = crate::files::read(path)
             .ok()
             .and_then(|raw| lz4_flex::decompress_size_prepended(&raw).ok())
         else {

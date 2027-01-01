@@ -19,6 +19,64 @@ static DIRS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
 #[cfg(target_arch = "wasm32")]
 const PREFIX: &str = "weft:";
 
+#[cfg(target_arch = "wasm32")]
+pub static SAVE_WRITE: std::sync::OnceLock<fn(&str, Option<&[u8]>)> = std::sync::OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+pub fn restore_save(name: &str, data: &[u8]) {
+    if name.starts_with("weft/saves/") && key(Path::new(name)) == name {
+        add_dirs(DIRS.write().unwrap().as_mut().unwrap(), parent(name));
+        FILES
+            .write()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .insert(name.into(), Arc::from(data));
+    }
+}
+
+pub fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    return write(path, data);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let tmp = path.with_extension("new");
+        write(&tmp, data)?;
+        std::fs::rename(tmp, path)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn move_save(dir: &Path, target: &Path) -> io::Result<()> {
+    let prefix = format!("{}/", key(dir));
+    let dest = key(target);
+    if !prefix.starts_with("weft/saves/") || !dest.starts_with("weft/saves/.trash/") || is_dir(target) {
+        return Err(io::Error::other("invalid trash destination"));
+    }
+    let notify = SAVE_WRITE
+        .get()
+        .ok_or_else(|| io::Error::other("no save database"))?;
+    let mut files = FILES.write().unwrap();
+    let files = files.as_mut().unwrap();
+    let names: Vec<_> = files
+        .keys()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let mut dirs = DIRS.write().unwrap();
+    let dirs = dirs.as_mut().unwrap();
+    for name in names {
+        let new = format!("{dest}/{}", &name[prefix.len()..]);
+        let bytes = files.remove(&name).unwrap();
+        notify(&new, Some(&bytes));
+        notify(&name, None);
+        add_dirs(dirs, parent(&new));
+        files.insert(new, bytes);
+    }
+    dirs.retain(|d| d != prefix.trim_end_matches('/') && !d.starts_with(&prefix));
+    Ok(())
+}
+
 /// A file this run wrote that the browser keeps for the next visit, if it is no larger (its
 /// storage is small, and a world's save would fill it).
 #[allow(dead_code)]
@@ -40,6 +98,14 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
 #[cfg(target_arch = "wasm32")]
 pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     let key = key(path);
+    if key.starts_with("weft/saves/") {
+        let notify = SAVE_WRITE
+            .get()
+            .ok_or_else(|| io::Error::other("no save database"))?;
+        restore_save(&key, data);
+        notify(&key, Some(data));
+        return Ok(());
+    }
     if let Some(dirs) = DIRS.write().unwrap().as_mut() {
         add_dirs(dirs, parent(&key));
     }

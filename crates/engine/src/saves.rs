@@ -7,10 +7,13 @@
 //! Block states are stored as world ids. `ids.txt` maps them to names, so adding or removing mods
 //! never shifts what is stored on disk; runtime ids are remapped through the palette on load.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(target_arch = "wasm32")]
+use web_region::{File, RegionIndex};
 
 use glam::IVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -22,7 +25,11 @@ use crate::ui::text::{self, Arg};
 use crate::ui::{Kind, Style, Ui};
 use crate::world::Cube;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod region_index;
+#[cfg(target_arch = "wasm32")]
+mod web_region;
+#[cfg(not(target_arch = "wasm32"))]
 use region_index::RegionIndex;
 
 pub(crate) const REGION: i32 = 8;
@@ -85,7 +92,7 @@ pub fn now_secs() -> u64 {
 
 impl WorldMeta {
     pub fn load(dir: &Path) -> Option<WorldMeta> {
-        let src = std::fs::read_to_string(dir.join("world.txt")).ok()?;
+        let src = crate::files::read_to_string(&dir.join("world.txt")).ok()?;
         let mut m = WorldMeta {
             dir: dir.to_path_buf(),
             format: 1,
@@ -212,8 +219,7 @@ impl WorldMeta {
         s.push_str(&format!("game_mode = {}\ncheats = {}\n", self.game_mode.name(), self.cheats));
         let _ = std::fs::create_dir_all(&self.dir);
         // Whole or not at all: a crash in the middle must not leave half of it.
-        let tmp = self.dir.join("world.new");
-        if let Err(e) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, self.dir.join("world.txt"))) {
+        if let Err(e) = crate::files::replace(&self.dir.join("world.txt"), s.as_bytes()) {
             log::error!("saving world info: {e}");
         }
     }
@@ -229,11 +235,10 @@ impl WorldMeta {
 }
 
 pub fn list(saves: &Path) -> Vec<WorldMeta> {
-    let mut v: Vec<WorldMeta> = std::fs::read_dir(saves)
+    let mut v: Vec<WorldMeta> = crate::files::read_dir(saves)
         .into_iter()
         .flatten()
-        .flatten()
-        .filter_map(|e| WorldMeta::load(&e.path()))
+        .filter_map(|(p, _)| WorldMeta::load(&p))
         .collect();
     v.sort_by(|a, b| b.last_played.cmp(&a.last_played));
     v
@@ -243,7 +248,7 @@ pub fn create(saves: &Path, name: &str, seed: u64) -> WorldMeta {
     let base = folder_name(name);
     let mut dir = saves.join(&base);
     let mut n = 1;
-    while dir.exists() {
+    while dir.exists() || crate::files::is_dir(&dir) {
         n += 1;
         dir = saves.join(format!("{base}_{n}"));
     }
@@ -320,7 +325,7 @@ pub struct IdTable {
 
 impl IdTable {
     pub fn load(dir: &Path, c: &Content) -> IdTable {
-        let names: Vec<String> = std::fs::read_to_string(dir.join("ids.txt"))
+        let names: Vec<String> = crate::files::read_to_string(&dir.join("ids.txt"))
             .map(|s| s.lines().map(str::to_string).collect())
             .unwrap_or_default();
         let mut missing = Vec::new();
@@ -368,7 +373,7 @@ impl IdTable {
 
     pub fn save(&mut self, dir: &Path) {
         if self.dirty {
-            let _ = std::fs::write(dir.join("ids.txt"), self.names.join("\n"));
+            let _ = crate::files::write(&dir.join("ids.txt"), self.names.join("\n").as_bytes());
             self.dirty = false;
         }
     }
@@ -382,6 +387,7 @@ struct Region {
 }
 
 impl Region {
+    #[cfg(not(target_arch = "wasm32"))]
     fn open(path: &Path) -> std::io::Result<Region> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
@@ -412,6 +418,7 @@ impl Region {
 
     /// New versions of a cube go at the end, so old ones pile up: once more than half of a file
     /// is that, it is written again with what is in use. Whole or not at all.
+    #[cfg(not(target_arch = "wasm32"))]
     fn compact(&mut self, path: &Path, len: u64) -> std::io::Result<()> {
         let head = (ENTRIES * 8) as u64;
         let used: u64 = self.header.iter().map(|h| h.1 as u64).sum();
@@ -694,7 +701,11 @@ impl Screen for ConfirmDelete {
                         let _ = std::fs::create_dir_all(&trash);
                         let target = trash.join(format!("{}-{}", leaf.to_string_lossy(), now_secs()));
                         // The screen promised it can be got back, so failing means keeping it.
-                        if let Err(e) = std::fs::rename(&dir, &target) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let moved = std::fs::rename(&dir, &target);
+                        #[cfg(target_arch = "wasm32")]
+                        let moved = crate::files::move_save(&dir, &target);
+                        if let Err(e) = moved {
                             log::error!("could not move {} to the trash, it stays where it is: {e}", dir.display());
                         } else {
                             c.requests.push(Request::Close);

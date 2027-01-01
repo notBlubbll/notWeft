@@ -74,6 +74,11 @@ impl Shader {
                 }
                 naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. } => {
                     let Some(b) = &var.binding else { continue };
+                    // Lowering changes the binding, not the payload. The command
+                    // encoder still needs the byte count to upload each dispatch.
+                    if b.group == 0 && b.binding == crate::IMMEDIATE_BINDING && crate::software_immediates() {
+                        push_constant_size = module.types[var.ty].inner.size(module.to_ctx());
+                    }
                     if b.group != 1 {
                         continue;
                     }
@@ -315,7 +320,7 @@ mod tests {
         );
         crate::set_software_immediates(false);
         let shader = shader.expect("a shader with immediates validates");
-        assert_eq!(shader.push_constant_size, 0, "the GPU's immediates aren't used");
+        assert_eq!(shader.push_constant_size, 16, "include storage layout padding in the upload size");
         let bound = shader.module.global_variables.iter().any(|(_, v)| {
             matches!(v.space, naga::AddressSpace::Storage { .. })
                 && v.binding

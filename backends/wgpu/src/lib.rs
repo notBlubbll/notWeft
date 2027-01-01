@@ -105,7 +105,7 @@ impl Table {
         if let Some(raw) = immediates {
             entries.push(wgpu::BindGroupEntry {
                 binding: weft_render::IMMEDIATE_BINDING,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: raw, offset: 0, size: None }),
+                resource: wgpu::BindingResource::Buffer(immediate_binding(raw)),
             });
         }
         let g = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("textures"), layout: &self.layout, entries: &entries });
@@ -255,11 +255,12 @@ impl Layers {
             table: vec![0; MAX_TEXTURES as usize],
             sizes: vec![0; MAX_TEXTURES as usize],
             free: Vec::new(),
-            limit: device.limits().max_texture_dimension_2d,
+            limit: device.limits().max_texture_array_layers,
             misses: 0,
             missed: Vec::new(),
             reported: 0,
-            used: 0,
+            // Entry zero is returned for a missing texture and skips uploads.
+            used: 1,
             last_target: Default::default(),
             version: 0,
         }
@@ -297,9 +298,9 @@ impl Layers {
             .map(|m| u64::from((width >> m).max(1)) * u64::from((height >> m).max(1)))
             .sum::<u64>()
             * u64::from(bytes_per_pixel);
-        // 2,048 layers is what WebGL2 guarantees and WebGPU's default: a device's own limit may
-        // say more (a browser's reports 16,384) while its array textures hold fewer.
-        let capacity = (Self::BUDGET / bytes).clamp(1, u64::from(limit.min(2048))) as u32;
+        // Full-screen targets alternate between classes. Avoid reserving an
+        // entire texture budget for each of the two post-processing images.
+        let capacity = (Self::BUDGET / bytes).clamp(1, u64::from(if target { limit.min(4) } else { limit })) as u32;
         // A class holds as many mip levels as the first texture placed in it asks for: what a
         // pass draws into needs its own. The game uploads each of a texture's (see
         // `write_texture`).
@@ -313,7 +314,9 @@ impl Layers {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let view = raw.create_view(&Default::default());
+        // Even a single large layer must match the shader's texture_2d_array.
+        let view =
+            raw.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         Class { view, width, height, mips, format, capacity, next: 0, free: Vec::new(), target, raw }
     }
 
@@ -359,19 +362,10 @@ impl Layers {
         let room = |c: &Class| !c.free.is_empty() || c.next < c.capacity;
         let key = (width, height, desc.mips, format);
         let last = if target { self.last_target.get(&key).copied() } else { None };
-        let class = if let Some(class) = self
-            .classes
-            .iter()
-            .enumerate()
-            .position(|(k, c)| {
-                c.as_ref()
-                    .is_some_and(|c| same(c) && room(c) && Some(k) != last)
-            })
-            .or_else(|| {
-                self.classes
-                    .iter()
-                    .position(|c| c.as_ref().is_some_and(|c| same(c) && room(c)))
-            }) {
+        let class = if let Some(class) = self.classes.iter().enumerate().position(|(k, c)| {
+            c.as_ref()
+                .is_some_and(|c| same(c) && room(c) && Some(k) != last)
+        }) {
             class
         } else if let Some(free) = self.classes.iter().position(Option::is_none) {
             let class = Self::class(device, (width, height), desc.format.bytes_per_pixel(), desc.mips, target, format, self.limit);
@@ -454,7 +448,7 @@ impl Layers {
         if let Some(raw) = immediates {
             entries.push(wgpu::BindGroupEntry {
                 binding: weft_render::IMMEDIATE_BINDING,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: raw, offset: 0, size: None }),
+                resource: wgpu::BindingResource::Buffer(immediate_binding(raw)),
             });
         }
         let g = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("textures"), layout: &table.layout, entries: &entries });
@@ -474,11 +468,16 @@ impl Layers {
         self.write_row(queue, entry);
         self.free.push(entry);
         if class != 0 {
-            self.classes[class as usize]
-                .as_mut()
-                .unwrap()
-                .free
-                .push(layer);
+            let k = class as usize;
+            let c = self.classes[k].as_mut().unwrap();
+            c.free.push(layer);
+            // Resizing the viewport or a preview must not permanently consume
+            // a new class for each size.
+            if c.free.len() == c.next as usize {
+                self.classes[k] = None;
+                self.last_target.retain(|_, v| *v != k);
+                self.version += 1;
+            }
         }
     }
 
@@ -532,6 +531,12 @@ struct Immediates {
 /// The immediates a frame has room for.
 const IMMEDIATE_REGION: u64 = 16 << 20;
 
+// Binding the entire buffer would make any nonzero dynamic offset overrun it.
+const IMMEDIATE_SLOT: u64 = 256;
+fn immediate_binding(raw: &wgpu::Buffer) -> wgpu::BufferBinding<'_> {
+    wgpu::BufferBinding { buffer: raw, offset: 0, size: std::num::NonZeroU64::new(IMMEDIATE_SLOT) }
+}
+
 /// A frame slot: its last submission and what to read back once that is done.
 #[derive(Default)]
 struct Frame {
@@ -555,8 +560,6 @@ struct Timer {
 struct Internal {
     /// Depth into a tightly packed buffer (`Cmd::CopyDepthToBuffer`).
     depth: wgpu::ComputePipeline,
-    /// Whether the device's depth is the shaders' mapped into 0..1, which the copies undo.
-    depth_to_z: bool,
     depth_msaa: Option<wgpu::ComputePipeline>,
     /// Indirect draws past the count zeroed into `scratch`, where draws with a count don't work.
     /// With an empty group 0: its buffers are group 1, where every shader has them.
@@ -1034,14 +1037,10 @@ impl WgpuBackend {
             }),
             at: [0; FRAMES],
         });
-        // The game's shaders write depth as Vulkan's and Direct3D's: 0 at infinity and 1 at the
-        // near plane. OpenGL's clip space, and WebGPU's, has -1 and 1 there, and a device of theirs
-        // maps a shader's depth into 0..1: a copy of it gives the shader's own back, or the
-        // occlusion test would find every cube behind what the last frame drew.
-        let depth_to_z = matches!(info.backend, wgpu::Backend::Gl | wgpu::Backend::BrowserWebGpu);
+        // wgpu exposes 0..1 depth on every backend. Keep reversed Z intact for
+        // shadow comparisons, atmosphere reconstruction and hierarchical culling.
         let internal = Internal {
-            depth: internal_pipeline(&device, "depth copy", &depth_copy_source(depth_to_z))?,
-            depth_to_z,
+            depth: internal_pipeline(&device, "depth copy", DEPTH_COPY)?,
             depth_msaa: None,
             compact: if count_draws {
                 None
@@ -1170,7 +1169,7 @@ impl WgpuBackend {
         let base = IMMEDIATE_REGION * slot as u64;
         let at = immediates.at[slot];
         // A binding's offset is 256 bytes aligned.
-        let start = (at + 255) & !255;
+        let start = at.next_multiple_of(IMMEDIATE_SLOT);
         if base + start + bytes.len() as u64 > IMMEDIATE_REGION * (slot as u64 + 1) {
             log::warn!("a frame asked for more immediates than a frame slot holds");
             return None;
@@ -1198,6 +1197,20 @@ impl WgpuBackend {
         let slot = self.slot;
         let frame = &mut self.frames[slot];
         if frame.waited {
+            return;
+        }
+        // A WebGPU mapping only completes between callbacks. Keep the slot's
+        // jobs paired with their output until all the copies are available.
+        #[cfg(target_arch = "wasm32")]
+        if frame
+            .maps
+            .iter()
+            .any(|(_, done)| !done.load(Ordering::Acquire))
+            || frame
+                .times
+                .as_ref()
+                .is_some_and(|done| !done.load(Ordering::Acquire))
+        {
             return;
         }
         frame.waited = true;
@@ -1375,6 +1388,9 @@ impl WgpuBackend {
             Some((layout, buffers, writes)) => (Some(layout), buffers, writes),
             None => (None, Vec::new(), Vec::new()),
         };
+        if weft_render::software_immediates() {
+            assert!(u64::from(shader.push_constant_size) <= IMMEDIATE_SLOT, "{label}: oversized shader arguments");
+        }
         let label = label.to_string();
         PipelineId(
             self.pipelines
@@ -1543,27 +1559,10 @@ const DEPTH_COPY: &str = r#"
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(depth);
     if id.x < size.x && id.y < size.y {
-        out[id.y * size.x + id.x] = textureLoad(depth, vec2<i32>(id.xy), 0){to_z};
+        out[id.y * size.x + id.x] = textureLoad(depth, vec2<i32>(id.xy), 0);
     }
 }
 "#;
-
-/// What turns a depth of OpenGL's or WebGPU's clip space back into the shader's own (see
-/// `Internal::depth_to_z`).
-const DEPTH_TO_Z: &str = " * 2.0 - 1.0";
-
-/// The depth copy for a device whose depth is (`true`) or isn't the shaders' mapped into 0..1.
-fn depth_copy_source(mapped: bool) -> String {
-    DEPTH_COPY.replace("{to_z}", if mapped { DEPTH_TO_Z } else { "" })
-}
-
-/// The multisampled depth copy (see [`weft_render::multisample_depth_source`]) for such a device.
-fn multisample_depth_source(mapped: bool) -> String {
-    let source = weft_render::multisample_depth_source(0);
-    mapped
-        .then(|| source.replace("= farthest;", "= farthest * 2.0 - 1.0;"))
-        .unwrap_or(source)
-}
 
 /// What the command list has bound, applied to a pass just before it draws or dispatches.
 #[derive(Default)]
@@ -1908,6 +1907,9 @@ impl Backend for WgpuBackend {
 
     fn begin_frame(&mut self) -> Option<FrameInfo> {
         self.ensure_slot_ready();
+        if !self.frames[self.slot].waited {
+            return None;
+        }
         // The slot's last frame has read its immediates by now.
         if let Some(immediates) = &mut self.immediates {
             immediates.at[self.slot] = 0;
@@ -2187,7 +2189,7 @@ impl Backend for WgpuBackend {
                     let t = self.textures.get(depth.0);
                     let pipeline = if t.desc.samples > 1 {
                         self.internal.depth_msaa.get_or_insert_with(|| {
-                            internal_pipeline(&self.device, "MSAA depth copy", &multisample_depth_source(self.internal.depth_to_z))
+                            internal_pipeline(&self.device, "MSAA depth copy", &multisample_depth_source(0))
                                 .expect("create MSAA depth copy")
                         })
                     } else {
@@ -2277,8 +2279,13 @@ impl Backend for WgpuBackend {
         let mapped = |b: &wgpu::Buffer| {
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
-            b.slice(..)
-                .map_async(wgpu::MapMode::Read, move |r| flag.store(r.is_ok(), Ordering::Release));
+            b.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                if let Err(e) = result {
+                    log::error!("GPU readback failed: {e}");
+                }
+                // A failed mapping also finished. Don't stall every subsequent frame.
+                flag.store(true, Ordering::Release);
+            });
             done
         };
         let mut maps = Vec::new();

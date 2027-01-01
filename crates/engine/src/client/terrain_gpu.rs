@@ -26,7 +26,9 @@ const OUT_WORDS: usize = words::OUT as usize;
 /// Words per job: the cube's position and one unused.
 const JOB_WORDS: usize = 4;
 /// Cubes per frame at most.
-const BATCH: usize = 4096;
+// WebGPU copies the entire output buffer back and wasm unpacks it on the
+// animation thread. Bound both costs without changing what each job computes.
+const BATCH: usize = if cfg!(target_arch = "wasm32") { 256 } else { 4096 };
 /// Distant terrain tiles per frame at most (`lod`).
 const LOD_BATCH: usize = 64;
 

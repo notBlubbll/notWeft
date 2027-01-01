@@ -155,9 +155,12 @@ fn fog(in: VOut, rgb: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    // Take derivatives before branching on the material or texture class.
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
     var albedo = vec4(1.0);
     if in.mode == BOX_MODE_FACES || in.mode == BOX_MODE_FLAMES {
-        albedo = textureSample(textures[in.layer], nearest_mipped, in.uv);
+        albedo = textureSampleGrad(textures[in.layer], nearest_mipped, in.uv, du, dv);
     } else if in.mode == BOX_MODE_TEXEL {
         albedo = textureSampleLevel(textures[in.layer], nearest_mipped, in.uv, 0.0);
     } else if in.mode == BOX_MODE_SIGN_GLYPH {
@@ -186,9 +189,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_overlay(in: VOut) -> @location(0) vec4<f32> {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
     // Block faces mode: the breaking cracks, lit like the block.
     if in.mode == BOX_MODE_FACES {
-        let t = textureSample(textures[in.layer], nearest_mipped, in.uv);
+        let t = textureSampleGrad(textures[in.layer], nearest_mipped, in.uv, du, dv);
         if t.a < 0.1 {
             discard;
         }

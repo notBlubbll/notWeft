@@ -150,36 +150,33 @@ window.addEventListener('weft-copy', (event) => {
   if (write && typeof event.detail === 'string') navigator.clipboard.writeText(event.detail).catch(() => {});
 });
 
-// Browsers grant the pointer lock to a page that holds it already or is inside a click; the game
-// asks for it when it is played, from its own frame, which is neither. So the page takes the lock
-// once, to be granted it later, and gives it straight back so the menu keeps its cursor.
-let primed = false;
-
-function primePointerLock(canvas) {
-  if (primed || !canvas.requestPointerLock || /[?&]nolock=1(&|$)/.test(location.search)) return;
-  const locked = () => {
-    document.removeEventListener('pointerlockchange', locked);
-    primed = true;
-    if (document.pointerLockElement === canvas) document.exitPointerLock();
-  };
-  document.addEventListener('pointerlockchange', locked);
+// World loading may outlive the click that started it. Retry on the next
+// gesture in gameplay, keeping the cursor free in menus and inventories.
+let locking = false;
+async function grabCursor() {
+  const canvas = gameCanvas();
+  if (!canvas?.requestPointerLock || locking || document.pointerLockElement ||
+      new URLSearchParams(location.search).get('nolock') === '1') return;
+  locking = true;
   try {
-    const pending = canvas.requestPointerLock();
-    // Browsers that return a promise refuse the lock once the click's gesture has run out, which
-    // it has by the time the game has started: the next click on the canvas tries again.
-    if (pending && typeof pending.catch === 'function') pending.catch(() => document.removeEventListener('pointerlockchange', locked));
+    await canvas.requestPointerLock();
+    if (document.pointerLockElement === canvas && getComputedStyle(canvas).cursor !== 'none') {
+      document.exitPointerLock();
+    }
   } catch (_) {
-    // Older browsers throw instead.
-    document.removeEventListener('pointerlockchange', locked);
+    // No user activation, or Escape just released the pointer.
+  } finally {
+    locking = false;
   }
 }
+window.addEventListener('weft-grab', grabCursor);
 
 function focusCanvas() {
   const canvas = gameCanvas();
   if (!canvas) return;
   canvas.setAttribute('tabindex', '0');
   canvas.focus();
-  primePointerLock(canvas);
+  if (getComputedStyle(canvas).cursor === 'none') grabCursor();
 }
 
 play.addEventListener('click', async () => {

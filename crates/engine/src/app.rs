@@ -878,6 +878,11 @@ impl Running {
     }
 
     fn grab_cursor(&self) {
+        #[cfg(target_arch = "wasm32")]
+        if let (Some(window), Ok(event)) = (web_sys::window(), web_sys::Event::new("weft-grab")) {
+            let _ = window.dispatch_event(&event);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = self
             .window
             .set_cursor_grab(CursorGrabMode::Locked)
